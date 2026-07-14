@@ -152,6 +152,18 @@ typedef struct nbdcommon {
 	pthread_t ctrl_thread;
 	int active;
 	void *aqueue; // per bdev answer queues
+	// thinkmay fix (moosefs#551 class): requests are executed by a global
+	// worker pool with no per-device tracking, so a connection could be
+	// recycled (reconnect) or the device freed (remove) while pool workers
+	// still held requests for it — their late replies then carried stale
+	// handles onto the next connection ("Double reply"/"Unexpected reply",
+	// kernel kills the device), or dereferenced freed memory.
+	// reqcount tracks every request handed to the pool until its nbdrequest
+	// is consumed; generation stamps requests with the connection they
+	// belong to so a stale reply can never be written to the kernel.
+	pthread_mutex_t reqlock;
+	uint32_t reqcount;
+	uint32_t generation;
 } nbdcommon;
 
 typedef struct nbdrequest {
@@ -162,6 +174,7 @@ typedef struct nbdrequest {
 	uint16_t cmd;
 	uint16_t cmdflags;
 	uint32_t status;
+	uint32_t generation; // connection generation this request belongs to
 	uint8_t data[1];
 } nbdrequest;
 
@@ -241,6 +254,40 @@ int32_t skipall(int sock,uint32_t leng) {
 	return brecv;
 }
 
+// nbd_request_release consumes one finished request: frees it and drops the
+// per-device outstanding counter that nbd_drain_requests synchronizes on.
+static void nbd_request_release(nbdcommon *nbdcp,nbdrequest *r) {
+	free(r);
+	zassert(pthread_mutex_lock(&(nbdcp->reqlock)));
+	massert(nbdcp->reqcount>0,"nbd request counter underflow");
+	nbdcp->reqcount--;
+	zassert(pthread_mutex_unlock(&(nbdcp->reqlock)));
+}
+
+// nbd_drain_requests blocks until every request this device handed to the
+// worker pool has been consumed. Called by the controller after the send and
+// receive threads are joined, before the connection is reused (reconnect) and
+// before nbd_stop lets the device be freed — a pool worker must never outlive
+// the connection/device its request belongs to.
+static void nbd_drain_requests(nbdcommon *nbdcp) {
+	void *data;
+	uint32_t left;
+	for (;;) {
+		zassert(pthread_mutex_lock(&(nbdcp->reqlock)));
+		left = nbdcp->reqcount;
+		zassert(pthread_mutex_unlock(&(nbdcp->reqlock)));
+		if (left==0) {
+			return;
+		}
+		squeue_get(nbdcp->aqueue,&data); // blocks until a worker completes
+		if (data==NULL) { // defensive: queue closed under us
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"drain for %s: answer queue closed with %"PRIu32" request(s) outstanding",nbdcp->nbddevice,left);
+			return;
+		}
+		nbd_request_release(nbdcp,(nbdrequest*)data);
+	}
+}
+
 void nbd_worker_fn(void *data,uint32_t workerscnt) {
 	nbdrequest *r = (nbdrequest*)data;
 	nbdcommon *nbdcp = r->nbdcp;
@@ -255,7 +302,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 				if (mfs_pread(nbdcp->mfsfd,r->data,r->length,r->offset)<0) {
 					r->status = errno;
 				} else {
-					r->status = errno;
+					r->status = 0; // was `errno`: a successful read must not report a stale error
 				}
 			}
 			break;
@@ -285,6 +332,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			} else {
 				r->status = 0;
 			}
+			break; // was missing: fall-through to default overwrote a failed flush with status 0
 #endif
 		default:
 			// ignore other commands
@@ -352,9 +400,16 @@ void* receive_thread(void *arg) {
 		r->length = length;
 		r->cmd = cmd;
 		r->cmdflags = cmdflags;
+		// This thread lives entirely within one connection generation
+		// (created after the generation is set, joined before it is bumped),
+		// so the read needs no lock.
+		r->generation = nbdcp->generation;
 		if (cmd==NBD_CMD_WRITE) {
 			readall(nbdcp->sp[0],r->data,length);
 		}
+		zassert(pthread_mutex_lock(&(nbdcp->reqlock)));
+		nbdcp->reqcount++;
+		zassert(pthread_mutex_unlock(&(nbdcp->reqlock)));
 //		nbd_worker_fn(r,0);
 		workers_newjob(workers_set,r);
 		if (cmd==NBD_CMD_DISC) {
@@ -382,6 +437,23 @@ void* send_thread(void *arg) {
 		}
 		r = (nbdrequest*)data;
 //		mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"send thread for %s got status %u for request (cmd:%s)",nbdcp->nbddevice,r->status,nbd_cmd_str(r->cmd));
+		if (r->cmd==NBD_CMD_DISC) {
+			// NBD_CMD_DISC expects no reply on the wire; writing one presented
+			// to the kernel as an unexpected reply (and the request leaked).
+			nbd_request_release(nbdcp,r);
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
+			return NULL;
+		}
+		if (r->generation != nbdcp->generation) {
+			// Stale reply from a previous connection generation: its handle
+			// means nothing (or worse, something else) to the current kernel
+			// connection — writing it kills the device. Drop it. With the
+			// controller's drain barrier this should be unreachable; it is
+			// kept as defense in depth.
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"send thread for %s: dropping stale reply from connection generation %"PRIu32" (current %"PRIu32")",nbdcp->nbddevice,r->generation,nbdcp->generation);
+			nbd_request_release(nbdcp,r);
+			continue;
+		}
 		wptr = commbuff+4;
 		put32bit(&wptr,r->status);
 		memcpy(wptr,r->handle,8);
@@ -389,11 +461,7 @@ void* send_thread(void *arg) {
 		if (r->cmd==NBD_CMD_READ && r->status==0) {
 			writeall(nbdcp->sp[0],r->data,r->length);
 		}
-		if (r->cmd==NBD_CMD_DISC) {
-			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
-			return NULL;
-		}
-		free(r);
+		nbd_request_release(nbdcp,r);
 	}
 }
 
@@ -538,6 +606,18 @@ void* nbd_controller_thread(void *arg) {
 		}
 		thflags = 0;
 		close(nbdcp->nbdfd);
+
+		// The recv/send threads are gone, but pool workers may still hold
+		// requests from this connection. Drain them before the connection is
+		// reused: otherwise a late worker would squeue_put a reply carrying
+		// this connection's handle and the NEXT connection's send thread would
+		// write it to the kernel — the "Double reply"/"Unexpected reply" that
+		// wedges the device (moosefs#551 class). After draining, bump the
+		// generation so any straggler is unambiguously stale.
+		nbd_drain_requests(nbdcp);
+		zassert(pthread_mutex_lock(&(nbdcp->reqlock)));
+		nbdcp->generation++;
+		zassert(pthread_mutex_unlock(&(nbdcp->reqlock)));
 
 		while (nbdcp->active) {
 			if (nbd_open_device(nbdcp,NULL)<0) {
@@ -915,6 +995,7 @@ void nbd_stop(nbdcommon *nbdcp) {
 }
 
 void nbd_free(nbdcommon *nbdcp) {
+	zassert(pthread_mutex_destroy(&(nbdcp->reqlock)));
 	if (nbdcp->linkname) {
 		free(nbdcp->linkname);
 	}
@@ -1079,6 +1160,11 @@ static uint8_t nbd_auto_maps(const char *cfgfname) {
 		passert(bdl);
 		bdl->nbdcp = malloc(sizeof(nbdcommon));
 		passert(bdl->nbdcp);
+		// nbdcommon is malloc'd (not zeroed); initialize the request-tracking
+		// state before any teardown path (incl. nbd_linktest failure) can run.
+		bdl->nbdcp->reqcount = 0;
+		bdl->nbdcp->generation = 0;
+		zassert(pthread_mutex_init(&(bdl->nbdcp->reqlock),NULL));
 		bdl->nbdcp->mfsfile = nbd_packet_to_str(path,pleng);
 		bdl->nbdcp->nbddevice = nbd_packet_to_str(device,dleng);
 		bdl->nbdcp->linkname = nbd_packet_to_str(name,nleng);
@@ -1201,6 +1287,11 @@ void nbd_handle_add_device(int sock,const uint8_t *buff,uint32_t leng) {
 		passert(bdl);
 		bdl->nbdcp = malloc(sizeof(nbdcommon));
 		passert(bdl->nbdcp);
+		// nbdcommon is malloc'd (not zeroed); initialize the request-tracking
+		// state before any teardown path (incl. nbd_linktest failure) can run.
+		bdl->nbdcp->reqcount = 0;
+		bdl->nbdcp->generation = 0;
+		zassert(pthread_mutex_init(&(bdl->nbdcp->reqlock),NULL));
 		bdl->nbdcp->mfsfile = nbd_packet_to_str(path,pleng);
 		bdl->nbdcp->nbddevice = nbd_packet_to_str(device,dleng);
 		bdl->nbdcp->linkname = nbd_packet_to_str(name,nleng);

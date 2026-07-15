@@ -37,6 +37,7 @@
 #include <signal.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <time.h>
 #include <pthread.h>
 
 #ifdef HAVE_LINUX_NBD_H
@@ -174,18 +175,39 @@ static void nbd_request_release(nbdcommon *nbdcp,nbdrequest *r) {
 	nbdreq_end(&(nbdcp->reqs));
 }
 
-// nbd_drain_requests blocks until every request handed to the worker pool has
-// been consumed, so a pool worker never outlives the connection/device its
-// request belongs to. Called by the controller after joining the recv/send
-// threads, before the connection is reused or the device is freed.
+// Bounds drain wait so slow mfs_pwrite under heavy writes doesn't block
+// teardown indefinitely (proxy pkills the daemon at 60s, CLI times out at
+// ~10s). Late replies are dropped by the generation check in send_thread.
+static const long nbd_drain_timeout_sec = 5;
+
+// Drains in-flight pool workers before connection reuse or device free.
+// On timeout, gives up; late replies are dropped by send_thread's generation check.
 static void nbd_drain_requests(nbdcommon *nbdcp) {
 	void *data;
-	while (nbdreq_outstanding(&(nbdcp->reqs))>0) {
-		squeue_get(nbdcp->aqueue,&data);
-		if (data==NULL) {
+	struct timespec deadline;
+	uint32_t left;
+
+	clock_gettime(CLOCK_REALTIME,&deadline);
+	deadline.tv_sec += nbd_drain_timeout_sec;
+
+	for (;;) {
+		left = nbdreq_outstanding(&(nbdcp->reqs));
+		if (left==0) {
 			return;
 		}
-		nbd_request_release(nbdcp,(nbdrequest*)data);
+		if (squeue_get_timed(nbdcp->aqueue,&data,&deadline)!=0) {
+			left = nbdreq_outstanding(&(nbdcp->reqs));
+			if (left>0) {
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,
+					"drain for %s: timed out with %"PRIu32" request(s) outstanding after %lds; "
+					"late replies will be dropped by generation check",
+					nbdcp->nbddevice,left,nbd_drain_timeout_sec);
+			}
+			return;
+		}
+		if (data!=NULL) {
+			nbd_request_release(nbdcp,(nbdrequest*)data);
+		}
 	}
 }
 
@@ -910,6 +932,7 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	return 0;
 
 err5:
+	squeue_close(nbdcp->aqueue);
 	squeue_delete(nbdcp->aqueue);
 err4:
 	ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
@@ -946,7 +969,17 @@ void nbd_stop(nbdcommon *nbdcp) {
 
 	pthread_join(nbdcp->ctrl_thread,NULL);
 
-	squeue_delete(nbdcp->aqueue);
+	squeue_close(nbdcp->aqueue);
+	if (nbdreq_outstanding(&(nbdcp->reqs))==0) {
+		squeue_delete(nbdcp->aqueue);
+	} else {
+		// Workers may still call squeue_put; skip delete to avoid use-after-free.
+		// Closed queue makes their put return -1. Bounded leak (rare under load).
+		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,
+			"%s: %"PRIu32" request(s) still outstanding after teardown; "
+			"leaking answer queue to avoid use-after-free",
+			nbdcp->nbddevice,nbdreq_outstanding(&(nbdcp->reqs)));
+	}
 
 	mfs_flock(nbdcp->mfsfd,LOCK_UN); // just in case
 	mfs_close(nbdcp->mfsfd);

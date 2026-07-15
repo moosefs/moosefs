@@ -37,6 +37,7 @@
 #include <signal.h>
 #include <errno.h>
 #include <inttypes.h>
+#include <time.h>
 #include <pthread.h>
 
 #ifdef HAVE_LINUX_NBD_H
@@ -76,6 +77,7 @@ enum {
 #include "portable.h"
 #include "squeue.h"
 #include "workers.h"
+#include "nbdreq.h"
 #include "strerr.h"
 #include "massert.h"
 #include "sizestr.h"
@@ -152,6 +154,7 @@ typedef struct nbdcommon {
 	pthread_t ctrl_thread;
 	int active;
 	void *aqueue; // per bdev answer queues
+	nbdreqtrack reqs; // outstanding-request / connection-generation tracking
 } nbdcommon;
 
 typedef struct nbdrequest {
@@ -162,8 +165,51 @@ typedef struct nbdrequest {
 	uint16_t cmd;
 	uint16_t cmdflags;
 	uint32_t status;
+	uint32_t generation; // connection generation this request belongs to
 	uint8_t data[1];
 } nbdrequest;
+
+// nbd_request_release frees a finished request and drops the outstanding count.
+static void nbd_request_release(nbdcommon *nbdcp,nbdrequest *r) {
+	free(r);
+	nbdreq_end(&(nbdcp->reqs));
+}
+
+// Bounds drain wait so slow mfs_pwrite under heavy writes doesn't block
+// teardown indefinitely (proxy pkills the daemon at 60s, CLI times out at
+// ~10s). Late replies are dropped by the generation check in send_thread.
+static const long nbd_drain_timeout_sec = 5;
+
+// Drains in-flight pool workers before connection reuse or device free.
+// On timeout, gives up; late replies are dropped by send_thread's generation check.
+static void nbd_drain_requests(nbdcommon *nbdcp) {
+	void *data;
+	struct timespec deadline;
+	uint32_t left;
+
+	clock_gettime(CLOCK_REALTIME,&deadline);
+	deadline.tv_sec += nbd_drain_timeout_sec;
+
+	for (;;) {
+		left = nbdreq_outstanding(&(nbdcp->reqs));
+		if (left==0) {
+			return;
+		}
+		if (squeue_get_timed(nbdcp->aqueue,&data,&deadline)!=0) {
+			left = nbdreq_outstanding(&(nbdcp->reqs));
+			if (left>0) {
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,
+					"drain for %s: timed out with %"PRIu32" request(s) outstanding after %lds; "
+					"late replies will be dropped by generation check",
+					nbdcp->nbddevice,left,nbd_drain_timeout_sec);
+			}
+			return;
+		}
+		if (data!=NULL) {
+			nbd_request_release(nbdcp,(nbdrequest*)data);
+		}
+	}
+}
 
 typedef struct _bdlist {
 	nbdcommon *nbdcp;
@@ -255,7 +301,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 				if (mfs_pread(nbdcp->mfsfd,r->data,r->length,r->offset)<0) {
 					r->status = errno;
 				} else {
-					r->status = errno;
+					r->status = 0; // was `errno`: a successful read must not report a stale error
 				}
 			}
 			break;
@@ -285,6 +331,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			} else {
 				r->status = 0;
 			}
+			break; // was missing: fall-through to default overwrote a failed flush with status 0
 #endif
 		default:
 			// ignore other commands
@@ -355,6 +402,7 @@ void* receive_thread(void *arg) {
 		if (cmd==NBD_CMD_WRITE) {
 			readall(nbdcp->sp[0],r->data,length);
 		}
+		r->generation = nbdreq_begin(&(nbdcp->reqs));
 //		nbd_worker_fn(r,0);
 		workers_newjob(workers_set,r);
 		if (cmd==NBD_CMD_DISC) {
@@ -382,6 +430,20 @@ void* send_thread(void *arg) {
 		}
 		r = (nbdrequest*)data;
 //		mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"send thread for %s got status %u for request (cmd:%s)",nbdcp->nbddevice,r->status,nbd_cmd_str(r->cmd));
+		if (r->cmd==NBD_CMD_DISC) {
+			// NBD_CMD_DISC expects no reply; writing one looks to the kernel
+			// like an unexpected reply.
+			nbd_request_release(nbdcp,r);
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
+			return NULL;
+		}
+		if (r->generation != nbdreq_generation(&(nbdcp->reqs))) {
+			// Stale reply from a previous connection: its handle is meaningless
+			// (or wrong) for the current one. Drop it. Unreachable behind the
+			// controller's drain, kept as defense in depth.
+			nbd_request_release(nbdcp,r);
+			continue;
+		}
 		wptr = commbuff+4;
 		put32bit(&wptr,r->status);
 		memcpy(wptr,r->handle,8);
@@ -389,11 +451,7 @@ void* send_thread(void *arg) {
 		if (r->cmd==NBD_CMD_READ && r->status==0) {
 			writeall(nbdcp->sp[0],r->data,r->length);
 		}
-		if (r->cmd==NBD_CMD_DISC) {
-			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
-			return NULL;
-		}
-		free(r);
+		nbd_request_release(nbdcp,r);
 	}
 }
 
@@ -538,6 +596,13 @@ void* nbd_controller_thread(void *arg) {
 		}
 		thflags = 0;
 		close(nbdcp->nbdfd);
+
+		// The recv/send threads are gone, but pool workers may still hold
+		// requests from this connection. Drain them before reuse, then bump the
+		// generation so any straggler reply is dropped instead of written to
+		// the next connection's kernel socket (moosefs#551).
+		nbd_drain_requests(nbdcp);
+		nbdreq_newgeneration(&(nbdcp->reqs));
 
 		while (nbdcp->active) {
 			if (nbd_open_device(nbdcp,NULL)<0) {
@@ -867,6 +932,7 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	return 0;
 
 err5:
+	squeue_close(nbdcp->aqueue);
 	squeue_delete(nbdcp->aqueue);
 err4:
 	ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
@@ -903,7 +969,17 @@ void nbd_stop(nbdcommon *nbdcp) {
 
 	pthread_join(nbdcp->ctrl_thread,NULL);
 
-	squeue_delete(nbdcp->aqueue);
+	squeue_close(nbdcp->aqueue);
+	if (nbdreq_outstanding(&(nbdcp->reqs))==0) {
+		squeue_delete(nbdcp->aqueue);
+	} else {
+		// Workers may still call squeue_put; skip delete to avoid use-after-free.
+		// Closed queue makes their put return -1. Bounded leak (rare under load).
+		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,
+			"%s: %"PRIu32" request(s) still outstanding after teardown; "
+			"leaking answer queue to avoid use-after-free",
+			nbdcp->nbddevice,nbdreq_outstanding(&(nbdcp->reqs)));
+	}
 
 	mfs_flock(nbdcp->mfsfd,LOCK_UN); // just in case
 	mfs_close(nbdcp->mfsfd);
@@ -915,6 +991,7 @@ void nbd_stop(nbdcommon *nbdcp) {
 }
 
 void nbd_free(nbdcommon *nbdcp) {
+	nbdreq_term(&(nbdcp->reqs));
 	if (nbdcp->linkname) {
 		free(nbdcp->linkname);
 	}
@@ -1079,6 +1156,7 @@ static uint8_t nbd_auto_maps(const char *cfgfname) {
 		passert(bdl);
 		bdl->nbdcp = malloc(sizeof(nbdcommon));
 		passert(bdl->nbdcp);
+		nbdreq_init(&(bdl->nbdcp->reqs)); // before any teardown path can run
 		bdl->nbdcp->mfsfile = nbd_packet_to_str(path,pleng);
 		bdl->nbdcp->nbddevice = nbd_packet_to_str(device,dleng);
 		bdl->nbdcp->linkname = nbd_packet_to_str(name,nleng);
@@ -1201,6 +1279,7 @@ void nbd_handle_add_device(int sock,const uint8_t *buff,uint32_t leng) {
 		passert(bdl);
 		bdl->nbdcp = malloc(sizeof(nbdcommon));
 		passert(bdl->nbdcp);
+		nbdreq_init(&(bdl->nbdcp->reqs)); // before any teardown path can run
 		bdl->nbdcp->mfsfile = nbd_packet_to_str(path,pleng);
 		bdl->nbdcp->nbddevice = nbd_packet_to_str(device,dleng);
 		bdl->nbdcp->linkname = nbd_packet_to_str(name,nleng);

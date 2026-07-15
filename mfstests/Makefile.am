@@ -1,4 +1,4 @@
-TESTS = mfstest_datapack mfstest_clocks mfstest_crc32 mfstest_bitops mfstest_delayrun
+TESTS = mfstest_datapack mfstest_clocks mfstest_crc32 mfstest_bitops mfstest_delayrun mfstest_nbdreq
 
 AM_CPPFLAGS = -I$(top_srcdir)/mfscommon
 
@@ -42,6 +42,17 @@ mfstest_delayrun_SOURCES = \
 mfstest_delayrun_LDADD = $(PTHREAD_LIBS)
 mfstest_delayrun_CFLAGS = $(PTHREAD_CFLAGS) -D_USE_PTHREADS
 mfstest_delayrun_CPPFLAGS = $(PTHREAD_CPPFLAGS) -I$(top_srcdir)/mfscommon
+
+mfstest_nbdreq_SOURCES = \
+	mfstest_nbdreq.c mfstest.h \
+	../mfsclient/nbdreq.h ../mfsclient/nbdreq.c \
+	../mfscommon/massert.h \
+	../mfscommon/mfslog.h ../mfscommon/mfslog.c \
+	../mfscommon/strerr.h ../mfscommon/strerr.c
+
+mfstest_nbdreq_LDADD = $(PTHREAD_LIBS)
+mfstest_nbdreq_CFLAGS = $(PTHREAD_CFLAGS) -D_USE_PTHREADS
+mfstest_nbdreq_CPPFLAGS = $(PTHREAD_CPPFLAGS) -I$(top_srcdir)/mfscommon -I$(top_srcdir)/mfsclient
 
 distclean-local: distclean-am
 	-rm -rf ./$(DEPDIR)

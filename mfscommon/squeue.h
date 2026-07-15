@@ -21,6 +21,7 @@
 #define _SQUEUE_H_
 
 #include <inttypes.h>
+#include <time.h>
 
 void* squeue_new(uint32_t length);
 void squeue_delete(void *que);
@@ -33,5 +34,9 @@ void squeue_put(void *que,void *element);
 int squeue_tryput(void *que,void *element);
 void squeue_get(void *que,void **element);
 int squeue_tryget(void *que,void **element);
+
+// Like squeue_get but bounded by abs_timeout. Returns 0 on success,
+// -1 on timeout (ETIMEDOUT) or closed (EIO); *element=NULL on failure.
+int squeue_get_timed(void *que,void **element,const struct timespec *abs_timeout);
 
 #endif

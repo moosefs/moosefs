@@ -127,6 +127,7 @@ mfsbdev_SOURCES = \
 	../mfscommon/sizestr.h \
 	../mfscommon/portable.h \
 	../mfscommon/idstr.h \
+	nbdreq.c nbdreq.h \
 	mfsbdev.c
 
 mfstrashtool_SOURCES = \

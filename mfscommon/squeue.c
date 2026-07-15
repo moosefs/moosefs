@@ -136,6 +136,12 @@ int squeue_put(void *que,void *data) {
 	qe->data = data;
 	qe->next = NULL;
 	zassert(pthread_mutex_lock(&(q->lock)));
+	if (q->closed) {
+		zassert(pthread_mutex_unlock(&(q->lock)));
+		free(qe);
+		errno = EIO;
+		return -1;
+	}
 	if (q->maxelements) {
 		while (q->elements>=q->maxelements && q->closed==0) {
 			zassert(pthread_cond_wait(&(q->waitfull),&(q->lock)));
@@ -159,6 +165,11 @@ int squeue_tryput(void *que,void *data) {
 	queue *q = (queue*)que;
 	qentry *qe;
 	zassert(pthread_mutex_lock(&(q->lock)));
+	if (q->closed) {
+		zassert(pthread_mutex_unlock(&(q->lock)));
+		errno = EIO;
+		return -1;
+	}
 	if (q->maxelements) {
 		if (q->elements>=q->maxelements) {
 			zassert(pthread_mutex_unlock(&(q->lock)));
@@ -184,6 +195,47 @@ int squeue_get(void *que,void **data) {
 	zassert(pthread_mutex_lock(&(q->lock)));
 	while (q->elements==0 && q->closed==0) {
 		zassert(pthread_cond_wait(&(q->waitfree),&(q->lock)));
+	}
+	if (q->closed) {
+		zassert(pthread_mutex_unlock(&(q->lock)));
+		if (data) {
+			*data=NULL;
+		}
+		errno = EIO;
+		return -1;
+	}
+	qe = q->head;
+	q->head = qe->next;
+	if (q->head==NULL) {
+		q->tail = &(q->head);
+	}
+	q->elements--;
+	if (q->maxelements) {
+		zassert(pthread_cond_signal(&(q->waitfull)));
+	}
+	zassert(pthread_mutex_unlock(&(q->lock)));
+	if (data) {
+		*data = qe->data;
+	}
+	free(qe);
+	return 0;
+}
+
+int squeue_get_timed(void *que,void **data,const struct timespec *abs_timeout) {
+	queue *q = (queue*)que;
+	qentry *qe;
+	int rc;
+	zassert(pthread_mutex_lock(&(q->lock)));
+	while (q->elements==0 && q->closed==0) {
+		rc = pthread_cond_timedwait(&(q->waitfree),&(q->lock),abs_timeout);
+		if (rc==ETIMEDOUT) {
+			zassert(pthread_mutex_unlock(&(q->lock)));
+			if (data) {
+				*data=NULL;
+			}
+			errno = ETIMEDOUT;
+			return -1;
+		}
 	}
 	if (q->closed) {
 		zassert(pthread_mutex_unlock(&(q->lock)));

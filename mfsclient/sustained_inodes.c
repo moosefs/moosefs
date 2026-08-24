@@ -28,6 +28,10 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#ifdef __linux__
+#include <fcntl.h>          /* AT_FDCWD, AT_STATX_DONT_SYNC */
+#include <sys/sysmacros.h>  /* makedev() */
+#endif
 
 // #define RINODES_DEBUG 1
 
@@ -175,7 +179,35 @@ void sinodes_pid_inodes(pid_t pid) {
 	uint64_t inode;
 //	printf("pid: %d\n",ki->ki_pid);
 
-#if defined(__linux__) || defined(__NetBSD__)
+#if defined(__linux__) && defined(STATX_INO)
+	/* Resolve /proc/<pid>/cwd with statx(AT_STATX_DONT_SYNC), not stat().
+	 *
+	 * stat() follows the /proc/<pid>/cwd magic symlink, and when the target is
+	 * inside a mount served by *this* client it issues FUSE_GETATTR/LOOKUP on our
+	 * own connection. If the worker pool is already exhausted by a stalled
+	 * backend, this scan thread then blocks in request_wait_answer() forever,
+	 * waiting for a reply only this daemon could produce -- a self-deadlock that
+	 * survives SIGKILL and blocks unmount.
+	 *
+	 * Only st_dev/st_ino are used below, and the kernel already holds them in the
+	 * inode. With AT_STATX_DONT_SYNC the kernel serves cached attributes instead
+	 * of issuing FUSE_GETATTR, and procfs magic-symlink resolution reaches the
+	 * target dentry without a LOOKUP -- so no FUSE request is generated at all,
+	 * while the dev/ino returned are exactly the ones this code wants. */
+	char path[100];
+	struct statx stx;
+	snprintf(path,100,"/proc/%lld/cwd",(long long int)pid);
+	if (statx(AT_FDCWD,path,AT_STATX_DONT_SYNC,STATX_INO,&stx)>=0) {
+		devid = makedev(stx.stx_dev_major,stx.stx_dev_minor);
+		inode = stx.stx_ino;
+		if (devid==mydevid) {
+			sinodes_process_inode(inode);
+		}
+	}
+#elif defined(__linux__) || defined(__NetBSD__)
+	/* Fallback for NetBSD and pre-statx glibc (< 2.28). NOTE: stat() here can
+	 * self-deadlock as described above when the cwd is inside our own mount and
+	 * the worker pool is exhausted; the statx() path above avoids that on Linux. */
 	char path[100];
 	struct stat st;
 	snprintf(path,100,"/proc/%lld/cwd",(long long int)pid);

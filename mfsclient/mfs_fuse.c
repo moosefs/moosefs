@@ -361,6 +361,9 @@ static void dirbuf_release(uint32_t dindex) {
 		dirinfo = dirbuf_tab[dindex];
 		zassert(pthread_mutex_lock(&(dirinfo->lock)));
 		dirbuf_cleardata(dirinfo);
+		free(dirinfo->gidtab);
+		dirinfo->gidtab = NULL;
+		dirinfo->gidcnt = 0;
 		zassert(pthread_mutex_unlock(&(dirinfo->lock)));
 		dirinfo->next = dirbuf_head;
 		dirbuf_head = dindex;
@@ -377,6 +380,7 @@ static void dirbuf_freeall(void) {
 			dirinfo = dirbuf_tab[i];
 			zassert(pthread_mutex_lock(&(dirinfo->lock)));
 			dirbuf_cleardata(dirinfo);
+			free(dirinfo->gidtab);
 			zassert(pthread_mutex_unlock(&(dirinfo->lock)));
 			zassert(pthread_mutex_destroy(&(dirinfo->lock)));
 			zassert(pthread_cond_destroy(&(dirinfo->cond)));

@@ -186,23 +186,27 @@ void sstats_set(uint32_t inode,const uint8_t attr[35],uint8_t createflag) {
 
 void* sstats_thread(void *arg) {
 	uint32_t hash = 0;
+	uint32_t i;
 	inode_stats *isc,**isp;
 	double now;
 	(void)arg;
 
 	while(1) {
 		now = monotonic_seconds();
-		zassert(pthread_mutex_lock(locktab+hash));
-		isp = ishash+hash;
-		while ((isc = *isp)) {
-			if (isc->lastrefresh + SSTATS_TIMEOUT < now) {
-				*isp = isc->next;
-				free(isc);
-			} else {
-				isp = &(isc->next);
+		for (i=0 ; i<(HASHSIZE/(10*30)) ; i++) {
+			zassert(pthread_mutex_lock(locktab+hash));
+			isp = ishash+hash;
+			while ((isc = *isp)) {
+				if (isc->lastrefresh + SSTATS_TIMEOUT < now) {
+					*isp = isc->next;
+					free(isc);
+				} else {
+					isp = &(isc->next);
+				}
 			}
+			zassert(pthread_mutex_unlock(locktab+hash));
+			hash = (hash+1)%HASHSIZE;
 		}
-		zassert(pthread_mutex_unlock(locktab+hash));
 		portable_usleep(100000);
 #ifdef HAVE___SYNC_FETCH_AND_OP
 		if (__sync_fetch_and_or(&term,0)==1) {

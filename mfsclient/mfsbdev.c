@@ -148,7 +148,8 @@ typedef struct nbdcommon {
 	uint32_t flags;
 	int sp[2];
 	int mfsfd;
-	int nbdfd;
+	int nbdfd; // -1 while disconnected
+	pthread_mutex_t nbdfdlock; // controller thread replaces nbdfd on reconnect
 	pthread_t ctrl_thread;
 	int active;
 	void *aqueue; // per bdev answer queues
@@ -558,16 +559,21 @@ void* nbd_controller_thread(void *arg) {
 		thflags = 0;
 		close(nbdcp->sp[0]);
 		close(nbdcp->sp[1]);
+		zassert(pthread_mutex_lock(&(nbdcp->nbdfdlock)));
 		close(nbdcp->nbdfd);
-
+		nbdcp->nbdfd = -1;
 		while (nbdcp->active) {
 			if (nbd_open_device(nbdcp,NULL)<0) {
+				nbdcp->nbdfd = -1;
+				zassert(pthread_mutex_unlock(&(nbdcp->nbdfdlock)));
 				sleep(1);
+				zassert(pthread_mutex_lock(&(nbdcp->nbdfdlock)));
 			} else {
 				thflags |= 4;
 				break;
 			}
 		}
+		zassert(pthread_mutex_unlock(&(nbdcp->nbdfdlock)));
 	}
 
 	if (thflags&4) {
@@ -872,6 +878,7 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	}
 
 	nbdcp->active = 1;
+	zassert(pthread_mutex_init(&(nbdcp->nbdfdlock),NULL));
 
 	err = lwt_minthread_create(&(nbdcp->ctrl_thread),0,nbd_controller_thread,nbdcp);
 	if (err<0) {
@@ -888,6 +895,7 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	return 0;
 
 err5:
+	zassert(pthread_mutex_destroy(&(nbdcp->nbdfdlock)));
 	squeue_delete(nbdcp->aqueue);
 err4:
 	ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
@@ -906,16 +914,19 @@ err1:
 void nbd_stop(nbdcommon *nbdcp) {
 	int err;
 
+	zassert(pthread_mutex_lock(&(nbdcp->nbdfdlock)));
 	nbdcp->active = 0;
-
-	err = ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
-	if (err<0) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_CLEAR_QUE) failed: %s",nbdcp->nbddevice,strerror(errno));
+	if (nbdcp->nbdfd>=0) {
+		err = ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
+		if (err<0) {
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_CLEAR_QUE) failed: %s",nbdcp->nbddevice,strerror(errno));
+		}
+		err = ioctl(nbdcp->nbdfd, NBD_DISCONNECT);
+		if (err<0) {
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_DISCONNECT) failed: %s",nbdcp->nbddevice,strerror(errno));
+		}
 	}
-	err = ioctl(nbdcp->nbdfd, NBD_DISCONNECT);
-	if (err<0) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_DISCONNECT) failed: %s",nbdcp->nbddevice,strerror(errno));
-	}
+	zassert(pthread_mutex_unlock(&(nbdcp->nbdfdlock)));
 
 //	err = ioctl(nbdcp->nbdfd, NBD_CLEAR_SOCK);
 //	if (err<0) {
@@ -923,6 +934,7 @@ void nbd_stop(nbdcommon *nbdcp) {
 //	}
 
 	pthread_join(nbdcp->ctrl_thread,NULL);
+	zassert(pthread_mutex_destroy(&(nbdcp->nbdfdlock)));
 
 	squeue_delete(nbdcp->aqueue);
 
@@ -1462,7 +1474,10 @@ void nbd_handle_resize_device(int sock,const uint8_t *buff,uint32_t leng) {
 				}
 			}
 			if (size>0) {
-				if (ioctl(bdl->nbdcp->nbdfd, NBD_SET_SIZE_BLOCKS, size / bdl->nbdcp->bsize)<0) {
+				zassert(pthread_mutex_lock(&(bdl->nbdcp->nbdfdlock)));
+				if (bdl->nbdcp->nbdfd<0) {
+					msglen = snprintf((char*)(ans+10),NBD_ERR_SIZE,"block device (%s) is reconnecting - try again",bdl->nbdcp->nbddevice);
+				} else if (ioctl(bdl->nbdcp->nbdfd, NBD_SET_SIZE_BLOCKS, size / bdl->nbdcp->bsize)<0) {
 					msglen = snprintf((char*)(ans+10),NBD_ERR_SIZE,"error setting block device number of blocks (%s): %s",bdl->nbdcp->nbddevice,strerror(errno));
 				} else {
 #ifdef IOCTL_INTOP
@@ -1480,6 +1495,7 @@ void nbd_handle_resize_device(int sock,const uint8_t *buff,uint32_t leng) {
 						}
 					}
 				}
+				zassert(pthread_mutex_unlock(&(bdl->nbdcp->nbdfdlock)));
 			}
 			found = 1;
 		}

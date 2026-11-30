@@ -306,10 +306,12 @@ void* receive_thread(void *arg) {
 	uint64_t offset;
 	uint32_t length;
 	int res;
+	uint64_t requests;
 	nbdrequest *r;
 	nbdcommon *nbdcp = (nbdcommon*)arg;
 
 //	mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"receive thread for %s started",nbdcp->nbddevice);
+	requests = 0;
 	bytesread = 0;
 	for (;;) {
 		res = read(nbdcp->sp[0],commbuff+bytesread,28-bytesread);
@@ -352,8 +354,16 @@ void* receive_thread(void *arg) {
 		r->length = length;
 		r->cmd = cmd;
 		r->cmdflags = cmdflags;
-		if (cmd==NBD_CMD_WRITE) {
-			readall(nbdcp->sp[0],r->data,length);
+		if (cmd==NBD_CMD_WRITE && readall(nbdcp->sp[0],r->data,length)<0) {
+			// disconnected before the whole payload arrived - never write partial data
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"receive thread for %s: incomplete write request dropped",nbdcp->nbddevice);
+			cmd = NBD_CMD_DISC;
+			r->cmd = cmd;
+		}
+		requests++;
+		if (cmd==NBD_CMD_DISC) {
+			// always the last request - tell send thread how many answers to wait for
+			r->offset = requests;
 		}
 //		nbd_worker_fn(r,0);
 		workers_newjob(workers_set,r);
@@ -367,6 +377,7 @@ void* receive_thread(void *arg) {
 void* send_thread(void *arg) {
 	uint8_t commbuff[16];
 	uint8_t *wptr;
+	uint64_t answers,requests;
 	nbdrequest *r;
 	void *data;
 	nbdcommon *nbdcp = (nbdcommon*)arg;
@@ -374,27 +385,36 @@ void* send_thread(void *arg) {
 //	mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"send thread for %s started",nbdcp->nbddevice);
 	wptr = commbuff;
 	put32bit(&wptr,NBD_REPLY_MAGIC);
-	for (;;) {
+	answers = 0;
+	requests = 0; // unknown until NBD_CMD_DISC
+	// Workers can finish in any order, so NBD_CMD_DISC may come back before
+	// earlier requests. Wait for all of them - they use nbdcp and its queue.
+	while (requests==0 || answers<requests) {
 		squeue_get(nbdcp->aqueue,&data);
 		if (data==NULL) {
 			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"send thread for %s ending (data==NULL)",nbdcp->nbddevice);
 			return NULL;
 		}
 		r = (nbdrequest*)data;
+		answers++;
 //		mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"send thread for %s got status %u for request (cmd:%s)",nbdcp->nbddevice,r->status,nbd_cmd_str(r->cmd));
-		wptr = commbuff+4;
-		put32bit(&wptr,r->status);
-		memcpy(wptr,r->handle,8);
-		writeall(nbdcp->sp[0],commbuff,16);
-		if (r->cmd==NBD_CMD_READ && r->status==0) {
-			writeall(nbdcp->sp[0],r->data,r->length);
-		}
-		if (r->cmd==NBD_CMD_DISC) {
-			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
-			return NULL;
+		if (r->cmd==NBD_CMD_DISC) { // there is no reply to this command
+			requests = r->offset;
+		} else {
+			wptr = commbuff+4;
+			put32bit(&wptr,r->status);
+			memcpy(wptr,r->handle,8);
+			writeall(nbdcp->sp[0],commbuff,16);
+			if (r->cmd==NBD_CMD_READ && r->status==0) {
+				writeall(nbdcp->sp[0],r->data,r->length);
+			}
 		}
 		free(r);
 	}
+	// everything has been answered - let the kernel finish NBD_DO_IT
+	shutdown(nbdcp->sp[0],SHUT_RDWR);
+	mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
+	return NULL;
 }
 
 int nbd_open_device(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
@@ -507,8 +527,8 @@ void* nbd_controller_thread(void *arg) {
 				break;
 			}
 		}
-		// run receive thread
-		while (nbdcp->active) {
+		// run receive thread (send thread can't finish without it)
+		while (thflags&1) {
 			if (lwt_minthread_create(&recv_th,0,receive_thread,nbdcp)<0) {
 				sleep(1);
 			} else {
@@ -527,8 +547,7 @@ void* nbd_controller_thread(void *arg) {
 		ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
 		ioctl(nbdcp->nbdfd, NBD_DISCONNECT); // just in case send disconnect to make sure that send/receive threads will finish
 		ioctl(nbdcp->nbdfd, NBD_CLEAR_SOCK);
-		close(nbdcp->sp[0]);
-		close(nbdcp->sp[1]);
+		shutdown(nbdcp->sp[0],SHUT_RDWR); // wake up threads, but keep descriptors until they finish
 
 		if (thflags&2) {
 			pthread_join(recv_th,NULL);
@@ -537,6 +556,8 @@ void* nbd_controller_thread(void *arg) {
 			pthread_join(send_th,NULL);
 		}
 		thflags = 0;
+		close(nbdcp->sp[0]);
+		close(nbdcp->sp[1]);
 		close(nbdcp->nbdfd);
 
 		while (nbdcp->active) {

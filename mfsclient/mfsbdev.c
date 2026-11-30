@@ -255,7 +255,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 				if (mfs_pread(nbdcp->mfsfd,r->data,r->length,r->offset)<0) {
 					r->status = errno;
 				} else {
-					r->status = errno;
+					r->status = 0;
 				}
 			}
 			break;

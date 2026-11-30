@@ -276,7 +276,6 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			mfs_fsync(nbdcp->mfsfd);
 			r->status = 0;
 			break;
-#ifdef NBD_CMD_FLUSH
 		case NBD_CMD_FLUSH:
 			if (nbdcp->flags & FLAG_READONLY) {
 				r->status = EROFS;
@@ -285,7 +284,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			} else {
 				r->status = 0;
 			}
-#endif
+			break;
 		default:
 			// ignore other commands
 			r->status = 0;
@@ -474,7 +473,7 @@ int nbd_open_device(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 		return -1;
 	}
 
-#if defined NBD_SET_FLAGS && defined NBD_FLAG_SEND_FLUSH && defined NBD_CMD_FLUSH
+#if defined NBD_SET_FLAGS && defined NBD_FLAG_SEND_FLUSH
 	err = ioctl(nbdcp->nbdfd, NBD_SET_FLAGS, NBD_FLAG_SEND_FLUSH);
 
 	if (err<0) {

@@ -149,6 +149,7 @@ typedef struct nbdcommon {
 	int sp[2];
 	int mfsfd;
 	int nbdfd;
+	int nbdlockfd;
 	pthread_t ctrl_thread;
 	int active;
 	void *aqueue; // per bdev answer queues
@@ -692,7 +693,21 @@ char* linkname_generate(char *linkname,const char *masterhost,const char *master
 	return ln;
 }
 
-char* find_free_nbddevice(void) {
+/* Keep the slot reserved even while its kernel capacity is zero. */
+static int nbd_lock_device(const char *device) {
+	int fd,err;
+
+	fd = open(device,O_RDWR|O_CLOEXEC);
+	if (fd>=0 && flock(fd,LOCK_EX|LOCK_NB)<0) {
+		err = errno;
+		close(fd);
+		errno = err;
+		return -1;
+	}
+	return fd;
+}
+
+static char* find_free_nbddevice(int *lockfd) {
 	int nbdfd;
 	char devicename[50];
 	uint64_t size;
@@ -702,7 +717,7 @@ char* find_free_nbddevice(void) {
 	for (i=0;;i++) {
 		snprintf(devicename,50,"/dev/nbd%u",i);
 		devicename[49] = 0;
-		nbdfd = open(devicename,O_RDWR);
+		nbdfd = nbd_lock_device(devicename);
 		if (nbdfd<0) {
 			if (errno==ENOENT || errno==EACCES) {
 				return NULL;
@@ -713,6 +728,10 @@ char* find_free_nbddevice(void) {
 #else
 			err = ioctl(nbdfd,BLKGETSIZE64,&size);
 #endif
+			if (err==0 && size==0 && lockfd!=NULL) {
+				*lockfd = nbdfd;
+				return strdup(devicename);
+			}
 			close(nbdfd);
 			if (err<0) {
 				return NULL;
@@ -788,8 +807,15 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 
 	errmsg[0] = 0;
 
+	nbdcp->nbdlockfd = -1;
 	if (nbdcp->nbddevice==NULL) {
-		nbdcp->nbddevice = find_free_nbddevice();
+		nbdcp->nbddevice = find_free_nbddevice(&nbdcp->nbdlockfd);
+	} else {
+		nbdcp->nbdlockfd = nbd_lock_device(nbdcp->nbddevice);
+		if (nbdcp->nbdlockfd<0) {
+			nbd_start_err_msg("can't reserve block device (%s): %s",nbdcp->nbddevice,strerror(errno));
+			goto err1;
+		}
 	}
 
 	if (nbdcp->nbddevice==NULL) {
@@ -879,6 +905,9 @@ err3:
 err2:
 	mfs_close(nbdcp->mfsfd);
 err1:
+	if (nbdcp->nbdlockfd>=0) {
+		close(nbdcp->nbdlockfd);
+	}
 	return -1;
 }
 
@@ -912,6 +941,7 @@ void nbd_stop(nbdcommon *nbdcp) {
 	if (err<0) {
 		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"can't remove nbd device symlink %s->%s: %s",nbdcp->linkname,nbdcp->nbddevice,strerror(errno));
 	}
+	close(nbdcp->nbdlockfd);
 }
 
 void nbd_free(nbdcommon *nbdcp) {
@@ -1825,7 +1855,8 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 		}
 	}
 
-	if (find_free_nbddevice()==NULL) {
+	char *free_device = find_free_nbddevice(NULL);
+	if (free_device==NULL) {
 		if (errno==ENOENT) {
 			fprintf(stderr,"no /dev/nbdX devices present - likely nbd kernel module should be loaded (try: modprobe nbd)\n");
 		} else if (errno==EACCES) {
@@ -1835,6 +1866,8 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 		}
 		return 1;
 	}
+
+	free(free_device);
 
 	if (passfile!=NULL) {
 		if (mcfg.masterpassword!=NULL) {

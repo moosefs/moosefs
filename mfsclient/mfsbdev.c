@@ -693,11 +693,27 @@ char* linkname_generate(char *linkname,const char *masterhost,const char *master
 	return ln;
 }
 
-/* Keep the slot reserved even while its kernel capacity is zero. */
+/* Reserve a slot even while its kernel capacity is zero.
+ * Lock a separate file, never the block device. An exclusive flock on the
+ * device stalls udev, and any descriptor left open on it stops the kernel
+ * from resetting its size, which makes reconnecting impossible. */
 static int nbd_lock_device(const char *device) {
+	char lockname[NBD_LINK_PREFIX_LENG+40];
+	struct stat stbuf;
 	int fd,err;
 
-	fd = open(device,O_RDWR|O_CLOEXEC);
+	if (stat(device,&stbuf)<0) {
+		return -1;
+	}
+	if (!S_ISBLK(stbuf.st_mode)) {
+		errno = ENOTBLK;
+		return -1;
+	}
+	mkdir(NBD_LINK_PREFIX,0777); // ignore status
+	// use device number, because the same device may have many names
+	snprintf(lockname,sizeof(lockname),NBD_LINK_PREFIX ".lock-%"PRIu64,(uint64_t)(stbuf.st_rdev));
+	// never unlink this file - another daemon could lock a different inode
+	fd = open(lockname,O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);
 	if (fd>=0 && flock(fd,LOCK_EX|LOCK_NB)<0) {
 		err = errno;
 		close(fd);
@@ -708,7 +724,7 @@ static int nbd_lock_device(const char *device) {
 }
 
 static char* find_free_nbddevice(int *lockfd) {
-	int nbdfd;
+	int nbdfd,lfd;
 	char devicename[50];
 	uint64_t size;
 	uint32_t i;
@@ -717,9 +733,24 @@ static char* find_free_nbddevice(int *lockfd) {
 	for (i=0;;i++) {
 		snprintf(devicename,50,"/dev/nbd%u",i);
 		devicename[49] = 0;
-		nbdfd = nbd_lock_device(devicename);
+		lfd = -1;
+		if (lockfd!=NULL) {
+			lfd = nbd_lock_device(devicename);
+			if (lfd<0) {
+				if (errno==ENOENT || errno==EACCES) {
+					return NULL;
+				}
+				continue;
+			}
+		}
+		nbdfd = open(devicename,O_RDWR|O_CLOEXEC);
 		if (nbdfd<0) {
-			if (errno==ENOENT || errno==EACCES) {
+			err = errno;
+			if (lfd>=0) {
+				close(lfd);
+			}
+			if (err==ENOENT || err==EACCES) {
+				errno = err;
 				return NULL;
 			}
 		} else {
@@ -728,16 +759,18 @@ static char* find_free_nbddevice(int *lockfd) {
 #else
 			err = ioctl(nbdfd,BLKGETSIZE64,&size);
 #endif
-			if (err==0 && size==0 && lockfd!=NULL) {
-				*lockfd = nbdfd;
+			close(nbdfd);
+			if (err==0 && size==0) {
+				if (lockfd!=NULL) {
+					*lockfd = lfd;
+				}
 				return strdup(devicename);
 			}
-			close(nbdfd);
+			if (lfd>=0) {
+				close(lfd);
+			}
 			if (err<0) {
 				return NULL;
-			}
-			if (size==0) {
-				return strdup(devicename);
 			}
 		}
 	}

@@ -1753,6 +1753,7 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	argv++;
 
 	mfs_set_defaults(&mcfg);
+	mcfg.lcache_retention = 0.0; // always look up the file again when mapping it
 	passfile = NULL;
 	lsockname = NULL;
 	initfname = NULL;

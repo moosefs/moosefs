@@ -128,7 +128,8 @@ MFSNBD_REMOVE:
 
 MFSNBD_LIST:
 -> -
-<- devices:8 devices * [ mfspath:PATH device:NAME linkname:NAME size:64 ]
+<- devices:8 devices * [ mfspath:PATH device:NAME linkname:NAME size:64 blocksize:32 flags:32 ] devices * [ inode:64 ]
+   (the inodes come last, so older clients ignore them; older daemons don't send them)
 
 MFSNBD_RESIZE:
 -> mfspath:PATH device:NAME linkname:NAME size:64
@@ -148,6 +149,7 @@ typedef struct nbdcommon {
 	uint32_t flags;
 	int sp[2];
 	int mfsfd;
+	uint64_t inode; // the file that mfsfd has open
 	int nbdfd; // -1 while disconnected
 	pthread_mutex_t nbdfdlock; // controller thread replaces nbdfd on reconnect
 	int nbdlockfd;
@@ -910,11 +912,12 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	}
 
 	// mfs locked
+	if (mfs_fstat(nbdcp->mfsfd,&stbuf)<0) {
+		nbd_start_err_msg("can't stat MFS file '%s': %s",nbdcp->mfsfile,strerror(errno));
+		goto err3;
+	}
+	nbdcp->inode = stbuf.st_ino;
 	if (nbdcp->fsize==0) {
-		if (mfs_fstat(nbdcp->mfsfd,&stbuf)<0) {
-			nbd_start_err_msg("can't stat MFS file '%s': %s",nbdcp->mfsfile,strerror(errno));
-			goto err3;
-		}
 		nbdcp->fsize = stbuf.st_size;
 	}
 
@@ -1436,7 +1439,7 @@ void nbd_handle_list_devices(int sock,const uint8_t *buff,uint32_t leng) {
 		if (nleng>255) {
 			nleng = 255;
 		}
-		dsize += pleng + dleng + nleng + 20;
+		dsize += pleng + dleng + nleng + 20 + 8;
 		dcnt++;
 	}
 	ans = malloc(8+dsize);
@@ -1470,6 +1473,9 @@ void nbd_handle_list_devices(int sock,const uint8_t *buff,uint32_t leng) {
 		put64bit(&wptr,bdl->nbdcp->fsize);
 		put32bit(&wptr,bdl->nbdcp->bsize);
 		put32bit(&wptr,bdl->nbdcp->flags);
+	}
+	for (bdl=bdhead ; bdl!=NULL ; bdl=bdl->next) {
+		put64bit(&wptr,bdl->nbdcp->inode);
 	}
 	unixtowrite(sock,ans,8+dsize,1000,1000);
 	free(ans);
@@ -2850,8 +2856,8 @@ err:
 int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 	uint8_t cbuff[8],*buff;
 	uint8_t *wptr;
-	const uint8_t *rptr;
-	uint8_t dcnt;
+	const uint8_t *rptr,*iptr;
+	uint8_t dcnt,icnt;
 	uint16_t pleng;
 	uint8_t dleng,nleng;
 	uint16_t maxpleng;
@@ -2951,6 +2957,24 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 
 	unixclose(csock);
 	csock = -1;
+
+	// find the inodes after the last device (older daemons don't send them)
+	iptr = NULL;
+	rptr = buff;
+	dcnt = get8bit(&rptr);
+	icnt = dcnt;
+	while (dcnt>0) {
+		pleng = get16bit(&rptr);
+		rptr += pleng;
+		dleng = get8bit(&rptr);
+		rptr += dleng;
+		nleng = get8bit(&rptr);
+		rptr += nleng + 16; // skip size, block size and flags
+		dcnt--;
+	}
+	if ((uint32_t)(rptr-buff) + icnt*8U == leng) {
+		iptr = rptr;
+	}
 
 	maxpleng = 0;
 	maxdleng = 0;
@@ -3062,7 +3086,11 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 				printf("\n");
 			}
 		} else {
-			printf("file: %s ; device: %s ; link: %s ; size: %"PRIu64" (%.3lfGiB) ; blocksize: %"PRIu32" ; rwmode: %s ; ignore_locks:%s\n",(path==NULL)?"":path,(device==NULL)?"":device,(linkname==NULL)?"":linkname,size,size/(1024.0*1024.0*1024.0),bsize,(flags & FLAG_READONLY)?"ro":"rw",(flags & FLAG_IGNORELOCK)?"yes":"no");
+			printf("file: %s ; device: %s ; link: %s ; size: %"PRIu64" (%.3lfGiB) ; blocksize: %"PRIu32" ; rwmode: %s ; ignore_locks:%s",(path==NULL)?"":path,(device==NULL)?"":device,(linkname==NULL)?"":linkname,size,size/(1024.0*1024.0*1024.0),bsize,(flags & FLAG_READONLY)?"ro":"rw",(flags & FLAG_IGNORELOCK)?"yes":"no");
+			if (iptr!=NULL) {
+				printf(" ; inode: %"PRIu64,get64bit(&iptr));
+			}
+			printf("\n");
 		}
 		if (path!=NULL) {
 			free(path);

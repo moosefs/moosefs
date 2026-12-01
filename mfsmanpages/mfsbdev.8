@@ -58,7 +58,8 @@ socket is specified via -l option, the default is used: /dev/mfs/nbdsock
 - removes a mapping
 .PP
 .B list
-- lists current mappings
+- lists current mappings; without \fB-t\fP each line also shows the inode of the file the mapping has open,
+which differs from the inode at the path if the file has been replaced since it was mapped
 .PP
 .B resize
 - changes the size of a block device (requires kernel version 4.18 or higher)

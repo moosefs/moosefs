@@ -1711,6 +1711,11 @@ int parse_option(const char *oname,const char *ovalue) {
 			free(mcfg.masterpassword);
 		}
 		mcfg.masterpassword = strdup(ovalue);
+	} else if (strcmp(oname,"mfsdonotrememberpassword")==0) {
+		if (*ovalue) {
+			printf("value %s not used in option mfsdonotrememberpassword\n",ovalue);
+		}
+		mcfg.donotrememberpassword = 1;
 	} else if (strcmp(oname,"mfssubfolder")==0) {
 		if (mcfg.masterpath!=NULL) {
 			free(mcfg.masterpath);
@@ -1836,6 +1841,7 @@ void usage(const char *appname) {
 	fprintf(stderr,"\tmfsbind=IP               define source ip address for connections (default: NOT DEFINED - chosen automatically by OS)\n");
 	fprintf(stderr,"\tmfssubfolder=PATH        define subfolder to mount as root (default: /)\n");
 	fprintf(stderr,"\tmfspassword=PASSWORD     authenticate to mfsmaster with given password\n");
+	fprintf(stderr,"\tmfsdonotrememberpassword do not remember password in memory - more secure, but when session is lost then new session is created without password\n");
 	fprintf(stderr,"\tmfspreflabels=LABELEXPR  specify preferred labels for choosing chunkservers during I/O\n");
 	fprintf(stderr,"\tmfsnbdtimeout=N          define maximum timeout in seconds before kernel gives up (default: 1800)\n");
 //	exit(1);

@@ -11,6 +11,7 @@ typedef struct _mfs_int_cfg {
 	char *masterbind;
 	char *masterpassword;
 	char *mastermd5pass;
+	uint8_t donotrememberpassword;
 	char *mountpoint;
 	char *masterpath;
 	char *preferedlabels;

@@ -169,31 +169,29 @@ uint8_t sessions_store(bio *fd) {
 	}
 	for (hpos = 0 ; hpos < SESSION_HASHSIZE ; hpos++) {
 		for (asesdata = sessionshashtab[hpos] ; asesdata ; asesdata=asesdata->next) {
-			if (asesdata->closed==0) {
-				ptr = fsesrecord;
-				put32bit(&ptr,asesdata->sessionid);
-				put64bit(&ptr,asesdata->exportscsum);
-				put32bit(&ptr,asesdata->ileng);
-				put32bit(&ptr,asesdata->peerip);
-				put32bit(&ptr,asesdata->rootinode);
-				put8bit(&ptr,asesdata->sesflags);
-				put16bit(&ptr,asesdata->umaskval);
-				put16bit(&ptr,asesdata->sclassgroups);
-				put32bit(&ptr,asesdata->mintrashretention);
-				put32bit(&ptr,asesdata->maxtrashretention);
-				put32bit(&ptr,asesdata->rootuid);
-				put32bit(&ptr,asesdata->rootgid);
-				put32bit(&ptr,asesdata->mapalluid);
-				put32bit(&ptr,asesdata->mapallgid);
-				put32bit(&ptr,asesdata->disables);
-				put32bit(&ptr,asesdata->disconnected);
-				if (bio_write(fd,fsesrecord,61)!=61) {
+			ptr = fsesrecord;
+			put32bit(&ptr,asesdata->sessionid);
+			put64bit(&ptr,asesdata->exportscsum);
+			put32bit(&ptr,asesdata->ileng);
+			put32bit(&ptr,asesdata->peerip);
+			put32bit(&ptr,asesdata->rootinode);
+			put8bit(&ptr,asesdata->sesflags);
+			put16bit(&ptr,asesdata->umaskval);
+			put16bit(&ptr,asesdata->sclassgroups);
+			put32bit(&ptr,asesdata->mintrashretention);
+			put32bit(&ptr,asesdata->maxtrashretention);
+			put32bit(&ptr,asesdata->rootuid);
+			put32bit(&ptr,asesdata->rootgid);
+			put32bit(&ptr,asesdata->mapalluid);
+			put32bit(&ptr,asesdata->mapallgid);
+			put32bit(&ptr,asesdata->disables);
+			put32bit(&ptr,asesdata->disconnected);
+			if (bio_write(fd,fsesrecord,61)!=61) {
+				return 0xFF;
+			}
+			if (asesdata->ileng>0) {
+				if (bio_write(fd,asesdata->info,asesdata->ileng)!=asesdata->ileng) {
 					return 0xFF;
-				}
-				if (asesdata->ileng>0) {
-					if (bio_write(fd,asesdata->info,asesdata->ileng)!=asesdata->ileng) {
-						return 0xFF;
-					}
 				}
 			}
 		}

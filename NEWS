@@ -9,6 +9,7 @@ This file lists noteworthy changes in MooseFS.
   - (metadump) fixed buffer size in chunk_load function
   - (mfsio) fixed aux group buffer size
   - (master) moved test for cstab being full to non-pro section
+  - (master) removed condition preventing storing closed sessions (leader-follower desync - pro only)
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

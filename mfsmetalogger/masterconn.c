@@ -50,7 +50,7 @@
 #include "clocks.h"
 #include "mfsalloc.h"
 
-#define MaxPacketSize ANTOMA_MAXPACKETSIZE
+#define MaxPacketSize MATOAN_MAXPACKETSIZE
 
 #define META_DL_BLOCK ((((MATOAN_MAXPACKETSIZE) - 1000) < 1000000) ? ((MATOAN_MAXPACKETSIZE) - 1000) : 1000000)
 
@@ -136,7 +136,7 @@ void masterconn_findlastlogversion(void) {
 		return;
 	}
 
-	fd = open("changelog_ml.0.back",O_RDWR);
+	fd = open("changelog_ml.0.mfs",O_RDWR);
 	if (fd<0) {
 		return;
 	}

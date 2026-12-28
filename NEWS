@@ -5,6 +5,7 @@ This file lists noteworthy changes in MooseFS.
   - (mount) added support for fuse 3.12 (especially default number of working threads increased to 250)
   - (cs) fixed unlocking disks during reload (open-close on .lock removed lock)
   - (master) added overflow protection in mass resolve path (reported by Min P. Hong "SEWORKS")
+  - (master) fixed ecid condition
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

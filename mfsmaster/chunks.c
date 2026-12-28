@@ -6331,7 +6331,7 @@ void chunk_do_jobs(chunk *c,uint8_t mode,uint32_t now,uint8_t extrajob) {
 						ec_data_parts_on_both++;
 					}
 				}
-				if ((s->ecid>=0x14 && s->ecid<=0x1C) || (s->ecid>=0x28 && s->ecid>=0x30)) {
+				if ((s->ecid>=0x14 && s->ecid<=0x1C) || (s->ecid>=0x28 && s->ecid<=0x30)) {
 					if (matocsserv_server_matches_labelexpr(cstab[s->csid].ptr,sm->labelexpr[0])
 							&& matocsserv_server_matches_labelexpr(cstab[s->csid].ptr,sm->labelexpr[1])) {
 						ec_chksum_parts_on_both++;

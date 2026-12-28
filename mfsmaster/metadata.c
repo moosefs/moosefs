@@ -169,6 +169,7 @@ int meta_store_chunk(bio *fd,uint8_t (*storefn)(bio *),const char chunkname[4]) 
 
 	if (storefn==NULL) {
 		memcpy(hdr,"[MFS EOF MARKER]",16);
+		mver = 0;
 	} else {
 		memcpy(hdr,chunkname,4);
 		mver = storefn(NULL);
@@ -179,6 +180,11 @@ int meta_store_chunk(bio *fd,uint8_t (*storefn)(bio *),const char chunkname[4]) 
 		offbegin = bio_file_position(fd);
 		memset(hdr+8,0xFF,8);
 	}
+
+	if (mver==0xFF) {
+		return 0;
+	}
+
 	if (bio_write(fd,hdr,16)!=(size_t)16) {
 		return -1;
 	}
@@ -880,7 +886,9 @@ int meta_storeall(int bg,uint8_t dontstore) {
 		}
 		i = fork();
 		if (i<0) {
-			if (dontstore==0) { // this is crc only store - do not perform it in foreground
+			close(pfd[0]);
+			close(pfd[1]);
+			if (dontstore) { // this is crc only store - do not perform it in foreground
 				return -1;
 			}
 #if defined(__linux__)
@@ -1006,7 +1014,7 @@ int meta_storeall(int bg,uint8_t dontstore) {
 		metasavermode = dontstore;
 		metasaverkilled = 0;
 		if (write(pfd[1],"x",1)!=1) {
-			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"metadata store, pipe read error");
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"metadata store, pipe write error");
 		}
 		close(pfd[0]);
 		close(pfd[1]);
@@ -1306,7 +1314,7 @@ int meta_loadall(void) {
 				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"can't rename metadata.mfs -> metadata.mfs.back_emptystarted");
 				return -1;
 			} else {
-				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_INFO,"file metadata.mfs has been renamed to metadata.mfs.back_emptystarted");
+				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_INFO,"file metadata.mfs has been renamed to metadata.mfs.back_emptystarted");
 			}
 		}
 		return 0;
@@ -1724,7 +1732,7 @@ void meta_reload(void) {
 	MetaCheckFreq *= 60;
 	if (MetaSaveOffset > 60*24) {
 		mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"METADATA_SAVE_OFFSET is higher than 24 hours - using value modulo 24 hours");
-		MetaSaveOffset = MetaSaveOffset % 60*24;
+		MetaSaveOffset = MetaSaveOffset % (60*24);
 	}
 
 	BackMetaCopies = cfg_getuint32("BACK_META_KEEP_PREVIOUS",1);
@@ -1743,7 +1751,7 @@ void meta_check_id(void) {
 		} else {
 			metaid = now;
 			metaid <<= 32;
-			metaid |= rndu32() + monotonic_useconds();
+			metaid |= (uint32_t)(rndu32() + monotonic_useconds());
 			changelog("%"PRIu32"|SETMETAID(%"PRIu64")",now,metaid);
 		}
 	}

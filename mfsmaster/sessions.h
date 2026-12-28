@@ -89,7 +89,6 @@ void sessions_close_session(void *vsesdata);
 void sessions_disconnection(void *vsesdata);
 void* sessions_find_session(uint32_t sessionid);
 int sessions_open_file(void* vsesdata,uint32_t inode);
-int sessions_connect_session_with_inode(uint32_t sessionid,uint32_t inode);
 uint32_t sessions_get_statscnt(void);
 uint32_t sessions_datasize(uint8_t vmode);
 void sessions_datafill(uint8_t *ptr,uint8_t vmode);

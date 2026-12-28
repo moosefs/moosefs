@@ -1156,7 +1156,7 @@ void matocsserv_getservers_test(uint16_t *stdcscnt,uint16_t stdcsids[MAXCSCOUNT]
 			allcsids[*allcscnt] = eptr->csid;
 			(*allcscnt)++;
 			totalcnt++;
-			if ((eptr->totalspace - eptr->usedspace)>(MFSCHUNKSIZE*(1U+eptr->writecounter*10U))) {
+			if ((eptr->totalspace - eptr->usedspace)>(MFSCHUNKSIZE*(1U+eptr->writecounter*UINT64_C(10)))) {
 				olcsids[*olcscnt] = eptr->csid;
 				(*olcscnt)++;
 				if (eptr->hlstatus!=HLSTATUS_OVERLOADED && eptr->hlstatus!=HLSTATUS_HSREBALANCE) { // server is not overloaded and have enough free space ?
@@ -1210,7 +1210,7 @@ uint16_t matocsserv_getservers_wrandom(uint16_t csids[MAXCSCOUNT],uint16_t *over
 
 	for (eptr = matocsservhead ; eptr && totalcnt<MAXCSCOUNT ; eptr=eptr->next) {
 		if (eptr->mode!=KILL && eptr->totalspace>0 && eptr->usedspace<=eptr->totalspace && eptr->csptr!=NULL) {
-			if ((eptr->totalspace - eptr->usedspace)>(MFSCHUNKSIZE*(1U+eptr->writecounter*10U))) {
+			if ((eptr->totalspace - eptr->usedspace)>(MFSCHUNKSIZE*(1U+eptr->writecounter*UINT64_C(10)))) {
 				if (eptr->hlstatus!=HLSTATUS_OVERLOADED && eptr->hlstatus!=HLSTATUS_HSREBALANCE) {
 					totalcnt++;
 					if ((eptr->hlstatus!=HLSTATUS_DEFAULT && eptr->hlstatus!=HLSTATUS_OK) || csdb_server_is_being_maintained(eptr->csptr)) {
@@ -1397,33 +1397,39 @@ void matocsserv_recalculate_storagemode_scounts(storagemode *sm) {
 			if (eptr->mode!=KILL && eptr->totalspace>0 && eptr->usedspace<=eptr->totalspace && eptr->csptr!=NULL) {
 				datamatch = matocsserv_server_matches_labelexpr(eptr,sm->labelexpr[0])?1:0;
 				chksummatch = matocsserv_server_matches_labelexpr(eptr,sm->labelexpr[1])?1:0;
-				sm->allvalid++;
 				if (datamatch & chksummatch) {
 					sm->both_allvalid++;
+					sm->allvalid++;
 				} else if (datamatch) {
 					sm->data_allvalid++;
+					sm->allvalid++;
 				} else if (chksummatch) {
 					sm->chksum_allvalid++;
+					sm->allvalid++;
 				}
 				switch (matocsserv_server_can_be_used_in_replication(eptr)) {
 					case 2:
-						sm->replallowed++;
 						if (datamatch & chksummatch) {
 							sm->both_replallowed++;
+							sm->replallowed++;
 						} else if (datamatch) {
 							sm->data_replallowed++;
+							sm->replallowed++;
 						} else if (chksummatch) {
 							sm->chksum_replallowed++;
+							sm->replallowed++;
 						}
 						nobreak;
 					case 1:
-						sm->overloaded++;
 						if (datamatch & chksummatch) {
 							sm->both_overloaded++;
+							sm->overloaded++;
 						} else if (datamatch) {
 							sm->data_overloaded++;
+							sm->overloaded++;
 						} else if (chksummatch) {
 							sm->chksum_overloaded++;
+							sm->overloaded++;
 						}
 				}
 			}

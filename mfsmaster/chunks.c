@@ -2455,7 +2455,7 @@ uint8_t chunk_delopchunk(uint16_t csid,uint64_t chunkid) {
 }
 
 static inline uint16_t chunk_creation_servers(uint16_t csids[MAXCSCOUNT],storagemode *sm,uint8_t labels_mode,uint8_t *olflag,uint32_t clientip) {
-	uint16_t tmpcsids[MAXCSCOUNT];
+	static uint16_t tmpcsids[MAXCSCOUNT];
 	int32_t *matching;
 	uint16_t servcount;
 	uint16_t goodlabelscount;
@@ -3540,7 +3540,7 @@ static inline int chunk_prepare_to_modify(chunk *c,uint32_t ts,uint8_t cschanges
 }
 
 int chunk_univ_multi_modify(uint32_t ts,uint8_t mr,uint8_t continueop,uint64_t *nchunkid,uint64_t ochunkid,uint8_t sclassid,uint8_t *opflag,uint32_t clientip) {
-	uint16_t csids[MAXCSCOUNT];
+	static uint16_t csids[MAXCSCOUNT];
 	static void **chosen = NULL;
 	static uint32_t chosenleng = 0;
 	uint16_t servcount=0;

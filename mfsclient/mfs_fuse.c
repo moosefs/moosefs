@@ -292,6 +292,7 @@ typedef struct _dirbuf {
 	void* dcache;
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
+	uint32_t refcnt;
 	uint32_t next;
 } dirbuf;
 
@@ -327,14 +328,32 @@ static uint32_t dirbuf_new(void) {
 	return i;
 }
 
-static inline dirbuf* dirbuf_get(uint32_t dindex) {
+static inline dirbuf* dirbuf_get(uint32_t dindex,uint8_t checkflag) {
 	zassert(pthread_mutex_lock(&dirbuf_tab_lock));
 	if (dindex==0 || dindex>=dirbuf_max) {
 		zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
 		return NULL;
 	} else {
+		if (checkflag && dirbuf_tab[dindex]->refcnt==0) {
+			zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
+			return NULL;
+		}
+		dirbuf_tab[dindex]->refcnt++;
 		zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
 		return dirbuf_tab[dindex];
+	}
+}
+
+static inline uint8_t dirbuf_check(uint32_t dindex) {
+	uint8_t ret;
+	zassert(pthread_mutex_lock(&dirbuf_tab_lock));
+	if (dindex==0 || dindex>=dirbuf_max) {
+		zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
+		return 0;
+	} else {
+		ret = dirbuf_tab[dindex]->refcnt?1:0;
+		zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
+		return ret;
 	}
 }
 
@@ -359,11 +378,16 @@ static void dirbuf_release(uint32_t dindex) {
 	if (dindex>0) {
 		zassert(pthread_mutex_lock(&dirbuf_tab_lock));
 		dirinfo = dirbuf_tab[dindex];
-		zassert(pthread_mutex_lock(&(dirinfo->lock)));
-		dirbuf_cleardata(dirinfo);
-		zassert(pthread_mutex_unlock(&(dirinfo->lock)));
-		dirinfo->next = dirbuf_head;
-		dirbuf_head = dindex;
+		if (dirinfo->refcnt>0) {
+			dirinfo->refcnt--;
+		}
+		if (dirinfo->refcnt==0) {
+			zassert(pthread_mutex_lock(&(dirinfo->lock)));
+			dirbuf_cleardata(dirinfo);
+			zassert(pthread_mutex_unlock(&(dirinfo->lock)));
+			dirinfo->next = dirbuf_head;
+			dirbuf_head = dindex;
+		}
 		zassert(pthread_mutex_unlock(&dirbuf_tab_lock));
 	}
 }
@@ -2959,7 +2983,7 @@ void mfs_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
 			fuse_reply_err(req, status);
 		} else {
 			dindex = dirbuf_new();
-			dirinfo = dirbuf_get(dindex);
+			dirinfo = dirbuf_get(dindex,0);
 			passert(dirinfo);
 			pthread_mutex_lock(&(dirinfo->lock));	// make valgrind happy
 			dirinfo->dhead = NULL;
@@ -2989,7 +3013,7 @@ void mfs_opendir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
 		fuse_reply_err(req, status);
 	} else {
 		dindex = dirbuf_new();
-		dirinfo = dirbuf_get(dindex);
+		dirinfo = dirbuf_get(dindex,0);
 		passert(dirinfo);
 		pthread_mutex_lock(&(dirinfo->lock));	// make valgrind happy
 		dirinfo->dhead = NULL;
@@ -3157,6 +3181,7 @@ uint8_t mfs_readdir_next(dirbuf *dirinfo,uint8_t req_dataformat,off_t off,const 
 
 void mfs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi) {
 	int status;
+	uint32_t dindex;
 	dirbuf *dirinfo;
 	char buffer[READDIR_BUFFSIZE];
 	char name[MFS_NAME_MAX+1];
@@ -3185,7 +3210,8 @@ void mfs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct 
 		fuse_reply_err(req,EBADF);
 		return;
 	}
-	dirinfo = dirbuf_get(fi->fh);
+	dindex = fi->fh;
+	dirinfo = dirbuf_get(dindex,1);
 	if (dirinfo==NULL) {
 		oplog_printf(&ctx,"readdir (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(EBADF));
 		fuse_reply_err(req,EBADF);
@@ -3194,6 +3220,7 @@ void mfs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct 
 	if (off<0) {
 		oplog_printf(&ctx,"readdir (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(EINVAL));
 		fuse_reply_err(req,EINVAL);
+		dirbuf_release(dindex);
 		return;
 	}
 	attrsize = master_attrsize();
@@ -3212,6 +3239,7 @@ void mfs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct 
 			zassert(pthread_mutex_unlock(&(dirinfo->lock)));
 			oplog_printf(&ctx,"readdir (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(status));
 			fuse_reply_err(req, status);
+			dirbuf_release(dindex);
 			return;
 		}
 		if (ptr==NULL) {
@@ -3257,11 +3285,13 @@ void mfs_readdir(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct 
 		oplog_printf(&ctx,"readdir (%lu,%llu,%llu) [handle:%08"PRIX32"]: OK (no data)",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh));
 		fuse_reply_buf(req, NULL, 0);
 	}
+	dirbuf_release(dindex);
 }
 
 #if FUSE_VERSION >= 30
 void mfs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, struct fuse_file_info *fi) {
 	int status;
+	uint32_t dindex;
 	dirbuf *dirinfo;
 	char buffer[READDIR_BUFFSIZE];
 	char name[MFS_NAME_MAX+1];
@@ -3292,7 +3322,8 @@ void mfs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, str
 		fuse_reply_err(req,EBADF);
 		return;
 	}
-	dirinfo = dirbuf_get(fi->fh);
+	dindex = fi->fh;
+	dirinfo = dirbuf_get(dindex,1);
 	if (dirinfo==NULL) {
 		oplog_printf(&ctx,"readdirplus (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(EBADF));
 		fuse_reply_err(req,EBADF);
@@ -3301,6 +3332,7 @@ void mfs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, str
 	if (off<0) {
 		oplog_printf(&ctx,"readdirplus (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(EINVAL));
 		fuse_reply_err(req,EINVAL);
+		dirbuf_release(dindex);
 		return;
 	}
 	attrsize = master_attrsize();
@@ -3319,6 +3351,7 @@ void mfs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, str
 			zassert(pthread_mutex_unlock(&(dirinfo->lock)));
 			oplog_printf(&ctx,"readdir (%lu,%llu,%llu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh),strerr(status));
 			fuse_reply_err(req, status);
+			dirbuf_release(dindex);
 			return;
 		}
 		if (ptr==NULL) {
@@ -3389,12 +3422,13 @@ void mfs_readdirplus(fuse_req_t req, fuse_ino_t ino, size_t size, off_t off, str
 		oplog_printf(&ctx,"readdirplus (%lu,%llu,%llu) [handle:%08"PRIX32"]: OK (no data)",(unsigned long int)ino,(unsigned long long int)size,(unsigned long long int)off,(uint32_t)(fi->fh));
 		fuse_reply_buf(req, NULL, 0);
 	}
+	dirbuf_release(dindex);
 }
 #endif
 
 void mfs_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
 	(void)ino;
-	dirbuf *dirinfo;
+	uint32_t dindex;
 	struct fuse_ctx ctx;
 
 	ctx = *(fuse_req_ctx(req));
@@ -3412,18 +3446,15 @@ void mfs_releasedir(fuse_req_t req, fuse_ino_t ino, struct fuse_file_info *fi) {
 		fuse_reply_err(req,EBADF);
 		return;
 	}
-	dirinfo = dirbuf_get(fi->fh);
-	if (dirinfo==NULL) {
-		oplog_printf(&ctx,"releasedir (%lu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,(uint32_t)(fi->fh),strerr(EBADF));
+	dindex = fi->fh;
+	if (dirbuf_check(dindex)==0) {
+		oplog_printf(&ctx,"releasedir (%lu) [handle:%08"PRIX32"]: %s",(unsigned long int)ino,dindex,strerr(EBADF));
 		fuse_reply_err(req,EBADF);
 		return;
 	}
-	zassert(pthread_mutex_lock(&(dirinfo->lock)));
-	dirbuf_cleardata(dirinfo);
-	zassert(pthread_mutex_unlock(&(dirinfo->lock)));
-	dirbuf_release(fi->fh);
+	dirbuf_release(dindex);
 	fi->fh = 0;
-	oplog_printf(&ctx,"releasedir (%lu) [handle:%08"PRIX32"]: OK",(unsigned long int)ino,(uint32_t)(fi->fh));
+	oplog_printf(&ctx,"releasedir (%lu) [handle:%08"PRIX32"]: OK",(unsigned long int)ino,dindex);
 	fuse_reply_err(req,0);
 }
 

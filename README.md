@@ -68,7 +68,7 @@ You can install MooseFS using your favourite package manager on one of the follo
 * Ubuntu 16 / 18 / 20 / 22 / 24 / 26
 * RHEL / CentOS 7 / 8 / 9 / 10
 * Rocky Linux / AlmaLinux 8 / 9 / 10
-* Fedora 44
+* Fedora 44 / 45
 * FreeBSD 11 / 12 / 13 / 14
 * macOS 10.12+
 
@@ -83,6 +83,8 @@ You can install MooseFS using your favourite package manager on one of the follo
 * Ubuntu 20 / 22 / 24 / 26
 * RHEL / CentOS 9 / 10
 * Rocky Linux / AlmaLinux 9 / 10
+* Fedora 44 / 45
+* macOS 26+
 
 Packages for CentOS 6 (`i386`, `amd64`) are also available, but no longer supported.
 
@@ -244,7 +246,7 @@ Refer to [installation guides](https://moosefs.com/support/#documentation) for m
 
 ## Copyright
 
-Copyright © 2008-2026 Jakub Kruszona-Zawadzki, Saglabs SA
+Copyright © 2005-2026 Jakub Kruszona-Zawadzki, Saglabs SA
 
 This file is part of MooseFS.
 

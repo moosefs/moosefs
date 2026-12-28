@@ -1172,6 +1172,10 @@ uint8_t wdlock(uint8_t runmode,uint32_t timeout) {
 			mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"can't start: lockfile is already locked by another process");
 			return 1;
 		}
+		if (runmode==RM_RESTORE) {
+			mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"can't perform restore: lockfile is already locked by another process");
+			return 1;
+		}
 		if (runmode==RM_RELOAD) {
 			if (kill(ownerpid,SIGHUP)<0) {
 				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"can't send reload signal to lock owner");

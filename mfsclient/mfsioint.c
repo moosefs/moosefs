@@ -2463,7 +2463,7 @@ int mfs_int_init(mfs_int_cfg *mcfg,uint8_t stage) {
 		}
 		strerr_init();
 		mycrc32_init();
-		if (fs_init_master_connection(mcfg->masterbind,mcfg->masterhost,mcfg->masterport,0,mcfg->mountpoint,mcfg->masterpath,(mcfg->masterpassword!=NULL||mcfg->mastermd5pass!=NULL)?md5pass:NULL,1,0,VERSION2INT(mcfg->master_min_version_maj,mcfg->master_min_version_mid,0))<0) {
+		if (fs_init_master_connection(mcfg->masterbind,mcfg->masterhost,mcfg->masterport,0,mcfg->mountpoint,mcfg->masterpath,(mcfg->masterpassword!=NULL||mcfg->mastermd5pass!=NULL)?md5pass:NULL,0,0,VERSION2INT(mcfg->master_min_version_maj,mcfg->master_min_version_mid,0))<0) {
 			return -1;
 		}
 		memset(md5pass,0,16);

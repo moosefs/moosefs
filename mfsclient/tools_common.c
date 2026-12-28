@@ -23,7 +23,7 @@
 static int current_master = -1;
 static uint32_t current_masterip = 0;
 static uint16_t current_masterport = 0;
-static uint16_t current_mastercuid = 0;
+static uint32_t current_mastercuid = 0;
 static uint32_t current_masterversion = 0;
 static uint64_t current_masterprocessid = 0;
 

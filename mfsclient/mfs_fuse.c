@@ -3142,6 +3142,9 @@ uint8_t mfs_readdir_next(dirbuf *dirinfo,uint8_t req_dataformat,off_t off,const 
 	if (dirinfo->dlast->next==NULL && off == dirinfo->dlast->off+dirinfo->dlast->size) {
 		if (dirinfo->edgeid!=EDGEID_MAX) {
 			status = mfs_readdir_readmore(dirinfo,off,req_dataformat);
+			if (status!=MFS_STATUS_OK) {
+				return status;
+			}
 		} else {
 			*nextentry = NULL;
 			return MFS_STATUS_OK;
@@ -3162,6 +3165,9 @@ uint8_t mfs_readdir_next(dirbuf *dirinfo,uint8_t req_dataformat,off_t off,const 
 			if (atend) {
 				if (dirinfo->edgeid!=EDGEID_MAX) {
 					status = mfs_readdir_readmore(dirinfo,off,req_dataformat);
+					if (status!=MFS_STATUS_OK) {
+						return status;
+					}
 				} else {
 					*nextentry = NULL;
 					return MFS_STATUS_OK;

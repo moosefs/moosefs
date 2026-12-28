@@ -26,6 +26,7 @@ This file lists noteworthy changes in MooseFS.
   - (mfsio) fixed fdtab reallocation
   - (master) functions needed for mfspatch now need admin flag in exports and are not available in CE version
   - (master) added directory inode checking in reading of subsequent partial requests
+  - (mount) fixed error checking in readdir calls
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

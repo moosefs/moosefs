@@ -707,7 +707,12 @@ int main(int argc, char **argv) {
 		}
 	}
 
-	pcap_loop(handle,packetcnt,parse_packet,(void*)(&udm));
+	if (pcap_loop(handle,packetcnt,parse_packet,(void*)(&udm))!=0) {
+		fprintf(stderr,"Pcap_loop error\n");
+		pcap_freecode(&fp);
+		pcap_close(handle);
+		goto err;
+	}
 
 	pcap_freecode(&fp);
 	pcap_close(handle);

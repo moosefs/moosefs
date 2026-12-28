@@ -372,10 +372,10 @@ static inline node* expr_num(expr *e) {
 						expr_eatprefix(e,"noowner");
 						a = expr_new_node(CONST_NOOWNER,0,NULL,NULL,NULL);
 					} else if (expr_locase(TSYMBOL)=='a') {
-						expr_eatprefix(e,"noacache");
+						expr_eatprefix(e,"noattrcache");
 						a = expr_new_node(CONST_NOACACHE,0,NULL,NULL,NULL);
 					} else if (expr_locase(TSYMBOL)=='e') {
-						expr_eatprefix(e,"noacache");
+						expr_eatprefix(e,"noentrycache");
 						a = expr_new_node(CONST_NOECACHE,0,NULL,NULL,NULL);
 					} else if (expr_locase(TSYMBOL)=='d') {
 						expr_eatprefix(e,"nodatacache");
@@ -1001,10 +1001,10 @@ static inline void expr_print_node(node *curnode) {
 			printf("noowner");
 			return;
 		case CONST_NOACACHE:
-			printf("noacache");
+			printf("noattrcache");
 			return;
 		case CONST_NOECACHE:
-			printf("noecache");
+			printf("noentrycache");
 			return;
 		case CONST_NODATACACHE:
 			printf("nodatacache");

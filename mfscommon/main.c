@@ -1820,7 +1820,7 @@ int main(int argc,char **argv) {
 		}
 		ch=1;
 	}
-	mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_INFO,"exititng ...");
+	mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_INFO,"exiting ...");
 	destruct();
 	free_all_registered_entries();
 	signal_cleanup();

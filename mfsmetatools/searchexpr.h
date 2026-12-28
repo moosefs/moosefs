@@ -11,8 +11,8 @@ typedef struct _inode {
 	uint8_t winattr;
 	uint16_t nlink;
 	uint16_t mode;
-	uint16_t uid;
-	uint16_t gid;
+	uint32_t uid;
+	uint32_t gid;
 	uint32_t atime;
 	uint32_t mtime;
 	uint32_t ctime;

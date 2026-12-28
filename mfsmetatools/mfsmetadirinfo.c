@@ -139,7 +139,7 @@ static uint8_t sclass_keep_factor[256];
 static uint8_t sclass_arch_factor[256];
 
 int scan_sclass(FILE *fd,metasection *sdata) {
-	uint8_t buff[42];
+	uint8_t buff[48];
 	const uint8_t *rptr;
 	uint8_t i,l;
 	uint16_t exprsize;

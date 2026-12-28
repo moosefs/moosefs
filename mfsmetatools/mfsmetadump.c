@@ -1471,9 +1471,8 @@ int patterns_load(FILE *fd,uint8_t mver) {
 		if (euid==PATTERN_EUGID_ANY) {
 			printf("|u:       ANY");
 		} else {
-			printf("|u:10%"PRIu32,euid);
+			printf("|u:%10"PRIu32,euid);
 		}
-		printf("|g:");
 		if (egid==PATTERN_EUGID_ANY) {
 			printf("|g:       ANY");
 		} else {

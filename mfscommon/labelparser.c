@@ -848,12 +848,15 @@ int parse_label_expr(const char *exprstr,parser_data *pd) {
 
 uint8_t labelmask_matches_labelexpr(uint32_t labelmask,const uint8_t labelexpr[SCLASS_EXPR_MAX_SIZE]) {
 	static uint8_t stack[SCLASS_EXPR_MAX_SIZE];
+	uint32_t i;
 	uint8_t n,r;
 	uint8_t sp;
 
 	sp = 0;
+	i = 0;
 	if (*labelexpr) {
-		while ((n=*labelexpr++)) {
+		while ((i<SCLASS_EXPR_MAX_SIZE) && (n=labelexpr[i])) {
+			i++;
 			switch (n&SCLASS_EXPR_TYPE_MASK) {
 				case SCLASS_EXPR_SYMBOL:
 					if (n==SCLASS_EXPR_SYMBOL_ANY) {

@@ -1,6 +1,6 @@
 This file lists noteworthy changes in MooseFS.
 
-* MooseFS 4.59.3-1 (2026-12-15)
+* MooseFS 4.59.3-1 (2026-12-28)
 
   - (mount) added support for fuse 3.12 (especially default number of working threads increased to 250)
   - (cs) fixed unlocking disks during reload (open-close on .lock removed lock)

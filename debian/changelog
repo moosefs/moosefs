@@ -1,3 +1,44 @@
+moosefs (4.59.3-1) unstable; urgency=medium
+
+  * (mount) added support for fuse 3.12 (especially default number of working
+    threads increased to 250)
+  * (cs) fixed unlocking disks during reload (open-close on .lock removed lock)
+  * (master) added overflow protection in mass resolve path (reported by Min P.
+    Hong "SEWORKS")
+  * (master) fixed ecid condition
+  * (metadump) fixed buffer size in chunk_load function
+  * (mfsio) fixed aux group buffer size
+  * (master) moved test for cstab being full to non-pro section
+  * (master) removed condition preventing storing closed sessions
+    (leader-follower desync - pro only)
+  * (bdev) fix NBD device allocation races (also between daemons), enable FLUSH
+    support, fix reconnect fd races, disable lookup cache and show inode in
+    'list'
+  * (cs) fixed truncate and duptrunc ops to check crc of the last (truncated)
+    block before actual truncate
+  * (cs) added CRC check to localsplit
+  * (master) fixed fixing wrong version in case of EC4 chunks
+  * (master) added upper limit for trash retention (too big values could
+    overflow and be stored as very short retention)
+  * (metalogger) added write errors checks and logs
+  * (daemons) fixed 'restore' mode when daemon is already running (running
+    process was terminated)
+  * (mount) fixed race condition between readdir and releasedir
+  * (mount) added whitelist of commands accepted by master proxy
+  * (mfsio) added check for getgroups error (potential stack overflow when
+    process belongs to more than 256 groups)
+  * (client) fixed timeout bug in write
+  * (master) fixed corner cases in rename
+  * (mount) added support for statx call in linux to check CWDs
+  * (mfsio) fixed fdtab reallocation
+  * (master) functions needed for mfspatch now need admin flag in exports and
+    are not available in CE version
+  * (master) added directory inode checking in reading of subsequent partial
+    requests
+  * (mount) fixed error checking in readdir calls
+
+ -- MooseFS Team <contact@moosefs.com>  Mon, 28 Dec 2026 12:00:00 +0100
+
 moosefs (4.59.2-1) unstable; urgency=medium
 
   * (cs) fixed bug preventing background chunk testing

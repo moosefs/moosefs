@@ -1,7 +1,7 @@
 # MooseFS – A Petabyte Distributed File System
 
 
-<img align="right" alt="MooseFS logo" src="https://moosefs.com/Content/Images/moosefs.png" />
+<img align="right" alt="MooseFS logo" src="https://moosefs.com/assets/moosefs-ds.png" />
 
 MooseFS is a Petabyte Open Source Network Distributed File System. It is easy to deploy and maintain, highly reliable, fault tolerant, highly performing, easily scalable and POSIX compliant.
 

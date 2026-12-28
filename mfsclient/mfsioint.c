@@ -390,43 +390,49 @@ typedef struct file_info {
 	pthread_cond_t rwcond;       // F
 } file_info;
 
-static file_info *fdtab;
+static file_info **fdtab;
 static uint32_t fdtabsize;
 static uint32_t *fdtabusemask;
 static pthread_mutex_t fdtablock;
 
 #define FDTABSIZE_INIT 1024
 
-static void mfs_fi_init(file_info *fileinfo) {
+static file_info* mfs_fi_new(void) {
+	file_info *fileinfo;
+
+	fileinfo = malloc(sizeof(file_info));
+	passert(fileinfo);
 	memset(fileinfo,0,sizeof(file_info));
 	fileinfo->mode = MFS_IO_FORBIDDEN;
 	zassert(pthread_mutex_init(&(fileinfo->lock),NULL));
 	zassert(pthread_cond_init(&(fileinfo->rwcond),NULL));
+	return fileinfo;
 }
 
-static void mfs_fi_term(file_info *fileinfo) {
+static void mfs_fi_delete(file_info *fileinfo) {
 	zassert(pthread_mutex_lock(&(fileinfo->lock)));
 	zassert(pthread_mutex_unlock(&(fileinfo->lock)));
 	zassert(pthread_mutex_destroy(&(fileinfo->lock)));
 	zassert(pthread_cond_destroy(&(fileinfo->rwcond)));
+	free(fileinfo);
 }
 
 static void mfs_resize_fd(void) {
-	file_info *newfdtab;
+	file_info **newfdtab;
 	uint32_t *newfdtabusemask;
 	uint32_t newfdtabsize;
 	uint32_t i;
 
 	newfdtabsize = fdtabsize * 2;
 
-	newfdtab = realloc(fdtab,sizeof(file_info)*newfdtabsize);
+	newfdtab = realloc(fdtab,sizeof(file_info*)*newfdtabsize);
 	passert(newfdtab);
 	newfdtabusemask = realloc(fdtabusemask,sizeof(uint32_t)*((newfdtabsize+31)/32));
 	passert(newfdtabusemask);
 	fdtab = newfdtab;
 	fdtabusemask = newfdtabusemask;
 	for (i=fdtabsize ; i<newfdtabsize ; i++) {
-		mfs_fi_init(fdtab+i);
+		fdtab[i] = NULL;
 	}
 	i = (fdtabsize+31)/32;
 	memset(fdtabusemask+i,0,sizeof(uint32_t)*(((newfdtabsize+31)/32)-i));
@@ -482,7 +488,10 @@ static file_info* mfs_get_fi(int fd) {
 		m = 1<<(fd&0x1F);
 		if (fdtabusemask[i] & m) {
 			zassert(pthread_mutex_unlock(&fdtablock));
-			return fdtab+fd;
+			if (fdtab[fd]==NULL) {
+				fdtab[fd] = mfs_fi_new();
+			}
+			return fdtab[fd];
 		}
 	}
 	zassert(pthread_mutex_unlock(&fdtablock));
@@ -2475,13 +2484,13 @@ int mfs_int_init(mfs_int_cfg *mcfg,uint8_t stage) {
 		write_data_init(mcfg->write_cache_mb*1024*1024,mcfg->io_try_cnt,mcfg->io_timeout,mcfg->min_log_entry,mcfg->error_on_lost_chunk,mcfg->error_on_no_space);
 
 		zassert(pthread_mutex_init(&fdtablock,NULL));
-		fdtab = malloc(sizeof(file_info)*FDTABSIZE_INIT);
+		fdtab = malloc(sizeof(file_info*)*FDTABSIZE_INIT);
 		fdtabsize = FDTABSIZE_INIT;
 		fdtabusemask = malloc(sizeof(uint32_t)*((FDTABSIZE_INIT+31)/32));
 		passert(fdtab);
 		passert(fdtabusemask);
 		for (i=0 ; i<fdtabsize ; i++) {
-			mfs_fi_init(fdtab+i);
+			fdtab[i] = NULL;
 		}
 		memset(fdtabusemask,0,sizeof(uint32_t)*((FDTABSIZE_INIT+31)/32));
 
@@ -2516,8 +2525,10 @@ int mfs_int_init(mfs_int_cfg *mcfg,uint8_t stage) {
 void mfs_int_term(void) {
 	uint32_t i;
 	for (i=0 ; i<fdtabsize ; i++) {
-		mfs_int_close(i);
-		mfs_fi_term(fdtab+i);
+		if (fdtab[i]!=NULL) {
+			mfs_int_close(i);
+			mfs_fi_delete(fdtab[i]);
+		}
 	}
 	free(fdtabusemask);
 	free(fdtab);

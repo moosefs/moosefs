@@ -2107,7 +2107,6 @@ static inline void hdd_refresh_usage(folder *f) {
 		uint64_t maxavail;
 		if (f->knowncount>0) {
 			maxavail = f->knowndiskusage;
-			maxavail *= 65536;
 			maxavail /= f->knowncount;
 			maxavail += CHUNKMAXHDRSIZE;
 		} else {
@@ -6171,10 +6170,18 @@ static int hdd_int_split(uint64_t chunkid,uint32_t version,uint8_t parts,uint32_
 error:
 	if ((exitflags & EXIT_FLAG_SRC_ERROR) && oc!=NULL) {
 		hdd_error_occurred(oc,1); // uses errno - needs to be here
+		hdd_generate_filename(ofname,oc); // preserves errno !!!
+		if (status==MFS_ERROR_CRC) {
+			mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"split_chunk: file:%s - crc error",ofname);
+		} else {
+			mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"split_chunk: file:%s - data read error",ofname);
+		}
 	}
 
 	if ((exitflags & EXIT_FLAG_DST_ERROR) && c!=NULL) { // assume that i points to chunk with error
 		hdd_error_occurred(c,0); // uses errno
+		hdd_generate_filename(fname,c); // preserves errno !!!
+		mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"split_chunk: file:%s - data write error",fname);
 	}
 
 	for (i=0 ; i<allparts ; i++) {
@@ -6846,14 +6853,14 @@ static inline int hdd_rebalance_find_servers(folder **fsrc,folder **fdst,uint8_t
 
 void hdd_move_finished(uint8_t status,void *arg) {
 	rebalance *r = (rebalance*)(arg);
-	double monotonic_time;
+	uint64_t monotonic_utime;
 
 	(void)status; // ignore status
-	monotonic_time = monotonic_seconds();
+	monotonic_utime = monotonic_useconds();
 	zassert(pthread_mutex_lock(&folderlock));
 	r->fsrc->rebalance_in_progress--;
 	r->fdst->rebalance_in_progress--;
-	r->fdst->rebalance_last_usec = monotonic_time;
+	r->fdst->rebalance_last_usec = monotonic_utime;
 	zassert(pthread_cond_signal(&highspeed_cond));
 	zassert(pthread_mutex_unlock(&folderlock));
 	free(r);
@@ -7036,7 +7043,7 @@ void* hdd_rebalance_thread(void *arg) {
 			zassert(pthread_mutex_lock(&folderlock));
 			fsrc->rebalance_in_progress--;
 			fdst->rebalance_in_progress--;
-			fdst->rebalance_last_usec = en;
+//			fdst->rebalance_last_usec = en;
 			zassert(pthread_mutex_unlock(&folderlock));
 			hdd_stats_move(0);
 			rebalance_is_on = 1;
@@ -7573,7 +7580,7 @@ static inline void hdd_add_chunk(folder *f,uint16_t pathid,uint64_t chunkid,uint
 		} else { // new chunk is better than existing one, so use it, and clear the existing
 			prevf = c->owner;
 			if (c->owner->markforremoval!=MFR_READONLY) { // current chunk is on R/W fs?
-				hdd_wfr_add(c->owner,chunkid,version,pathid); // add file to 'wait for removal' queue
+				hdd_wfr_add(c->owner,chunkid,c->version,c->pathid); // add file to 'wait for removal' queue
 			}
 			c->version = version;
 			c->blocks = blocks;
@@ -8676,7 +8683,7 @@ int hdd_parseline(char *hddcfgline) {
 			rptr = buff;
 			filemetaid = get64bit(&rptr);
 			if (filemetaid!=metaid && metaid>0) {
-				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: wrong meta id (mfs instance id) in file '%s' (0x%016"PRIX64",expected:0x%016"PRIX64") - likely this is drive from different mfs instance (drive ignored, remove this file to skip this test)",metaidfname,filemetaid,metaid);
+				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: wrong meta id (mfs instance id) in file '%s' (0x%016"PRIX64",expected:0x%016"PRIX64") - likely this is drive from different mfs instance (drive ignored)",metaidfname,filemetaid,metaid);
 				close(mfd);
 				free(metaidfname);
 				return -1;

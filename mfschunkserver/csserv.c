@@ -1052,9 +1052,15 @@ void csserv_reload(void) {
 	tcpnonblock(newlsock);
 	tcpnodelay(newlsock);
 	tcpreuseaddr(newlsock);
-	tcpresolve(newListenHost,newListenPort,&newmylistenip,&newmylistenport,1);
+	if (tcpresolve(newListenHost,newListenPort,&newmylistenip,&newmylistenport,1)<0) {
+		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_WARNING,"main server module module: socket address has changed, but can't be resolved (%s:%s)",newListenHost,newListenPort);
+		free(newListenHost);
+		free(newListenPort);
+		tcpclose(newlsock);
+		return;
+	}
 	if (tcpnumlisten(newlsock,newmylistenip,newmylistenport,100)<0) {
-		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_WARNING,"main server module: socket address has changed, but can't listen on socket (%s:%s)",ListenHost,ListenPort);
+		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_WARNING,"main server module: socket address has changed, but can't listen on socket (%s:%s)",newListenHost,newListenPort);
 		free(newListenHost);
 		free(newListenPort);
 		tcpclose(newlsock);
@@ -1063,7 +1069,7 @@ void csserv_reload(void) {
 	if (tcpsetacceptfilter(newlsock)<0 && errno!=ENOTSUP) {
 		mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_NOTICE,"main server module: can't set accept filter");
 	}
-	mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_INFO,"main server module: socket address has changed, now listen on %s:%s",ListenHost,ListenPort);
+	mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_INFO,"main server module: socket address has changed, now listen on %s:%s",newListenHost,newListenPort);
 	free(ListenHost);
 	free(ListenPort);
 	ListenHost = newListenHost;
@@ -1087,9 +1093,12 @@ int csserv_init(void) {
 	tcpnonblock(lsock);
 	tcpnodelay(lsock);
 	tcpreuseaddr(lsock);
-	tcpresolve(ListenHost,ListenPort,&mylistenip,&mylistenport,1);
+	if (tcpresolve(ListenHost,ListenPort,&mylistenip,&mylistenport,1)<0) {
+		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"main server module: can't resolve %s:%s",ListenHost,ListenPort);
+		return -1;
+	}
 	if (tcpnumlisten(lsock,mylistenip,mylistenport,100)<0) {
-		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"main server module: can't listen on socket");
+		mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"main server module: can't listen on %s:%s",ListenHost,ListenPort);
 		return -1;
 	}
 	if (tcpsetacceptfilter(lsock)<0 && errno!=ENOTSUP) {

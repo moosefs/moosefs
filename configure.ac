@@ -543,6 +543,14 @@ AC_ARG_WITH([zlib],
 AM_CONDITIONAL([WITH_SYSTEMD], [test "$systemdunitdir" != "no"])
 
 if test "$enable_mfscgi" != "no" -o "$enable_mfscli" != "no"; then
+	dnl Prefer python3 over plain "python" (on e.g. SUSE "python" is Python 2,
+	dnl and the chosen path ends up in the shebangs of installed scripts).
+	if test -z "$PYTHON"; then
+		AC_PATH_PROG([mfs_python3], [python3])
+		if test -n "$mfs_python3" && "$mfs_python3" -c 'import sys; sys.exit(0 if sys.version_info >= (3,4) else 1)' >/dev/null 2>&1; then
+			PYTHON="$mfs_python3"
+		fi
+	fi
 	AM_PATH_PYTHON([3.4],,[
 		echo "****** mfscli and gui disabled ******"
 		echo "* mfscli and gui need python >= 3.4 *"

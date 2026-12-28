@@ -2,7 +2,7 @@ Source: moosefs
 Section: admin
 Priority: extra
 Maintainer: MooseFS Team <contact@moosefs.com>
-Build-Depends: debhelper (>= 9.0), autotools-dev, libc6-dev, libfuse-dev (>= 2.6) | libfuse3-dev (>=3.4), pkg-config, zlib1g-dev, libpcap0.8-dev, python3 (>= 3.4)
+Build-Depends: debhelper (>= 9.0), autotools-dev, libc6-dev, libfuse3-dev (>= 3.4) | libfuse-dev (>=2.6), pkg-config, zlib1g-dev, libpcap0.8-dev, python3:native (>= 3.4)
 Standards-Version: 3.7.3
 Homepage: http://moosefs.com/
 
@@ -29,7 +29,7 @@ Description: MooseFS data server
 
 Package: moosefs-client
 Architecture: any
-Depends: ${shlibs:Depends}, ${misc:Depends}
+Depends: ${shlibs:Depends}, ${misc:Depends}, ${fuse:Depends}
 Description: MooseFS client tools
  This package will install MooseFS component responsible
  for accessing data (as a mountpoint) also bunch of tools

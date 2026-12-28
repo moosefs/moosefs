@@ -80,8 +80,10 @@ CONFIGURE_ARGS+=	--disable-mfsmount
 .if ${MFS_COMPONENT} == master
 USE_RC_SUBR=		mfsmaster
 PLIST_SUB+=		MFS_WORKDIR="${MFS_WORKDIR}"
-SUB_FILES+=		pkg-message-master
+SUB_FILES+=		pkg-message-master pkg-post-install.lua
+SUB_LIST+=		MFS_WORKDIR="${MFS_WORKDIR}"
 PKGMESSAGE=		${WRKDIR}/pkg-message-master
+PKGPOSTINSTALL=		${WRKDIR}/pkg-post-install
 CONFIGURE_ARGS+=	--enable-mfsmaster
 .else
 CONFIGURE_ARGS+=	--disable-mfsmaster

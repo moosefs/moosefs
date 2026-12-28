@@ -1,0 +1,4 @@
+local d = "%%MFS_WORKDIR%%/mfs/"
+if pkg.stat(d .. "metadata.mfs") == nil and pkg.stat(d .. "metadata.mfs.back") == nil and pkg.stat(d .. "metadata.mfs.empty") ~= nil then
+	pkg.copy(d .. "metadata.mfs.empty", d .. "metadata.mfs")
+end

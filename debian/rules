@@ -11,9 +11,14 @@ CROSS= --build $(DEB_BUILD_GNU_TYPE) --host $(DEB_HOST_GNU_TYPE)
 else
 CROSS= --build $(DEB_BUILD_GNU_TYPE)
 endif
+PKG_CONFIG ?= $(shell command -v $(DEB_HOST_GNU_TYPE)-pkg-config || echo pkg-config)
+FUSE_DEP := $(shell $(PKG_CONFIG) --exists fuse3 && echo fuse3 || echo fuse)
 
 %:
 	dh $@
+
+override_dh_gencontrol:
+	dh_gencontrol -- -Vfuse:Depends=$(FUSE_DEP)
 
 override_dh_strip:
 	/bin/true

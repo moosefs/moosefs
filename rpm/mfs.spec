@@ -45,7 +45,7 @@ Group:		System Environment/Daemons
 URL:		http://www.moosefs.com/
 Source0:	%{name}-%{version}.tar.gz
 %if %{rpm_has_bool_ops}
-BuildRequires:	(fuse-devel or fuse3-devel >= 3.2.1)
+BuildRequires:	(fuse3-devel >= 3.2.1 or fuse-devel)
 %else
 BuildRequires:	fuse-devel
 %endif
@@ -66,6 +66,8 @@ Requires(pre):	shadow-utils
 %if %{_with_systemd}
 %define		systemdunitdir	%{?_unitdir}%{!?_unitdir:/lib/systemd/system}
 %endif
+
+%global fusermount_req %(pkg-config --atleast-version=3.2.1 fuse3 2>/dev/null && echo %{_bindir}/fusermount3 || echo %{_bindir}/fusermount)
 
 %description
 MooseFS is an Open Source, easy to deploy and maintain, distributed,
@@ -106,6 +108,7 @@ MooseFS data server.
 %package client
 Summary:	MooseFS client
 Group:		System Environment/Daemons
+Requires:	%{fusermount_req}
 
 %description client
 MooseFS client: mounting tool, block device manager and various utilities.
@@ -116,11 +119,7 @@ MooseFS client: mounting tool, block device manager and various utilities.
 %package cli
 Summary:	MooseFS CLI Utility
 Group:		System Environment/Daemons
-#%%if %%{rpm_has_bool_ops}
-#Requires:	(python3 or /usr/bin/python3 or /usr/bin/python)
-#%%else
-#Requires:	python >= 3.4
-#%%endif
+Requires:	/usr/bin/python3
 
 %description cli
 MooseFS CLI utilities.
@@ -136,11 +135,6 @@ Obsoletes:	%{name}-cgi
 Provides:	%{name}-cgiserv
 Provides:	%{name}-cgi
 Requires:	%{name}-cli
-#%%if %%{rpm_has_bool_ops}
-#Requires:	(python3 or /usr/bin/python3 or /usr/bin/python)
-#%%else
-#Requires:	python >= 3.4
-#%%endif
 
 %description gui
 MooseFS web-based GUI.

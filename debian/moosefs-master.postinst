@@ -11,7 +11,7 @@ case "${1}" in
 			adduser --quiet --system --group --no-create-home --home /var/lib/mfs mfs
 		fi
 		chown -R mfs:mfs /var/lib/mfs
-		for fname in mfsexports mfstopology mfsmaster; do
+		for fname in mfsexports mfstopology mfsipmap mfsmaster; do
 			if [ -f /etc/mfs/${fname}.cfg.dist ]; then
 				rm -f /etc/mfs/${fname}.cfg.dist
 			fi

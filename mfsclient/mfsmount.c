@@ -251,6 +251,12 @@ struct mfsopts {
 static struct mfsopts mfsopts;
 static char *defaultmountpoint = NULL;
 
+static int fuse_cfg_clone_fd = 0;
+static int fuse_cfg_max_idle_threads = -1;
+#if FUSE_USE_VERSION >= FUSE_MAKE_VERSION(3, 12)
+static int fuse_cfg_max_threads = -1;
+#endif
+
 static int custom_cfg;
 
 enum {
@@ -371,11 +377,25 @@ static void usage(const char *progname) {
 	fprintf(fd,"\n");
 	fprintf(fd,"general options:\n");
 	fprintf(fd,"    -o opt,[opt...]         mount options\n");
-#if FUSE_VERSION >= 30
-	fuse_cmdline_help();
-#else /* FUSE2 */
+#if FUSE_USE_VERSION >= FUSE_MAKE_VERSION(3, 12)
 	fprintf(fd,"    -h   --help             print help\n");
 	fprintf(fd,"    -V   --version          print version\n");
+	fprintf(fd,"    -d   -o debug           enable debug output (implies -f)\n");
+	fprintf(fd,"    -f                      foreground operation\n");
+	fprintf(fd,"    -s                      disable multi-threaded operation\n");
+	fprintf(fd,"    -o clone_fd             use separate fuse device fd for each thread\n");
+	fprintf(fd,"                            (may improve performance)\n");
+	fprintf(fd,"    -o max_idle_threads     the maximum number of idle worker threads\n");
+	fprintf(fd,"                            allowed (default: -1)\n");
+	fprintf(fd,"    -o max_threads          the maximum number of worker threads\n");
+	fprintf(fd,"                            allowed (default: 250)\n");
+#else
+#  if FUSE_VERSION >= 30
+	fuse_cmdline_help();
+#  else /* FUSE2 */
+	fprintf(fd,"    -h   --help             print help\n");
+	fprintf(fd,"    -V   --version          print version\n");
+#  endif
 #endif
 	fprintf(fd,"\n");
 	fprintf(fd,"MFS options:\n");
@@ -387,7 +407,7 @@ static void usage(const char *progname) {
 	fprintf(fd,"    -L IP                       equivalent to '-o mfsproxy=IP'\n");
 	fprintf(fd,"    -S PATH                     equivalent to '-o mfssubfolder=PATH'\n");
 	fprintf(fd,"    -p   --password             similar to '-o mfspassword=PASSWORD', but show prompt and ask user for password\n");
-	fprintf(fd,"    -n   --nostdopts            do not add standard MFS mount options: '-o " DEFAULT_OPTIONS ",fsname=MFS'\n");
+	fprintf(fd,"    -n   --nostdopts            do not add standard MFS mount options: '-o " DEFAULT_OPTIONS "'\n");
 #ifdef FUSE_ALLOWS_NOT_EMPTY_DIRS
 	fprintf(fd,"    -o nonempty                 allow to mount MFS in nonempty directory\n");
 #endif
@@ -470,6 +490,9 @@ static void usage(const char *progname) {
 	fprintf(fd,"    NO,NONE or NEVER            never allow files data to be kept in cache (safest but can reduce efficiency)\n");
 	fprintf(fd,"    YES or ALWAYS               always allow files data to be kept in cache (dangerous)\n");
 	fprintf(fd,"    AUTO                        file cache is managed by mfsmaster automatically (should be very safe and efficient)\n");
+#if defined(__FreeBSD__)
+	fprintf(fd,"    FBSDAUTO                    AUTO, but if the system detects a kernel that might have problems with AUTO mode it falls back to DIRECT mode\n");
+#endif
 	fprintf(fd,"\n");
 	fprintf(fd,"SMODE can be set to:\n");
 	fprintf(fd,"    NEVER                       MFS will not change suid and sgid bit on chown\n");
@@ -985,12 +1008,12 @@ uint32_t main_snprint_parameters(char *buff,uint32_t size) {
 	bprintf("master_maproot: %"PRIu32":%"PRIu32"\n",params_maprootuid,params_maprootgid);
 	bprintf("master_mapall: %"PRIu32":%"PRIu32"\n",params_mapalluid,params_mapallgid);
 	if (params_sclassgroups>=0) {
-		bprintf("master_sclassgroups: 0x04%"PRIX16"\n",(uint16_t)params_sclassgroups);
+		bprintf("master_sclassgroups: 0x%04"PRIX16"\n",(uint16_t)params_sclassgroups);
 	} else {
 		bprintf("master_goallimit: %"PRIu8":%"PRIu8"\n",params_mingoal,params_maxgoal);
 	}
 	bprintf("master_trashlimit: %"PRIu32":%"PRIu32"\n",params_mintrashretention,params_maxtrashretention);
-	bprintf("master_disables: 0x08%"PRIX32"\n",params_disables);
+	bprintf("master_disables: 0x%08"PRIX32"\n",params_disables);
 	{
 		uint32_t mver = master_version();
 		if (mver>0) {
@@ -999,11 +1022,19 @@ uint32_t main_snprint_parameters(char *buff,uint32_t size) {
 	}
 	bprintf("moosefs_mount_version: %s\n",VERSSTR);
 	bprintf("moosefs_mount_build: %u\n",BUILDNO);
+#if FUSE_VERSION>=100
+	bprintf("compiled_with_fuse: %u.%u\n",((FUSE_VERSION)/100),((FUSE_VERSION)%100));
+#else
 	bprintf("compiled_with_fuse: %u.%u\n",((FUSE_VERSION)/10),((FUSE_VERSION)%10));
+#endif
 #if HAVE_FUSE_VERSION
 	{
 		int libver = fuse_version();
-		bprintf("fuse_library_version: %"PRId32".%"PRId32"\n",libver/10,libver%10);
+		if (libver>=100) {
+			bprintf("fuse_library_version: %"PRId32".%"PRId32"\n",libver/100,libver%100);
+		} else {
+			bprintf("fuse_library_version: %"PRId32".%"PRId32"\n",libver/10,libver%10);
+		}
 	}
 #endif
 	if (fuse_init_set) {
@@ -1014,6 +1045,11 @@ uint32_t main_snprint_parameters(char *buff,uint32_t size) {
 		bprintf("kernel_working_mask: 0x%"PRIX32"\n",fuse_want);
 #endif
 	}
+	bprintf("fuse_cfg_clone_fd: %d\n",fuse_cfg_clone_fd);
+	bprintf("fuse_cfg_max_idle_threads: %d\n",fuse_cfg_max_idle_threads);
+#if FUSE_USE_VERSION >= FUSE_MAKE_VERSION(3, 12)
+	bprintf("fuse_cfg_max_threads: %d\n",fuse_cfg_max_threads);
+#endif
 	return leng;
 }
 
@@ -1415,11 +1451,30 @@ int mainloop(struct fuse_args *args,const char* mp,int mt,int fg) {
 
 #if FUSE_VERSION >= 30
 	if (cmdopts->singlethread==0) {
+#if FUSE_USE_VERSION >= FUSE_MAKE_VERSION(3, 12)
+		struct fuse_loop_config *lopts;
+		lopts = fuse_loop_cfg_create();
+		fuse_loop_cfg_set_clone_fd(lopts,cmdopts->clone_fd);
+		fuse_loop_cfg_set_idle_threads(lopts,cmdopts->max_idle_threads);
+		fuse_loop_cfg_set_max_threads(lopts,cmdopts->max_threads);
+
+		fuse_cfg_clone_fd = cmdopts->clone_fd;
+		fuse_cfg_max_idle_threads = cmdopts->max_idle_threads;
+		fuse_cfg_max_threads = cmdopts->max_threads;
+
+		err = fuse_session_loop_mt(se,lopts);
+		fuse_loop_cfg_destroy(lopts);
+#else
 		struct fuse_loop_config lopts;
 		memset(&lopts,0,sizeof(lopts));
 		lopts.clone_fd = cmdopts->clone_fd;
 		lopts.max_idle_threads = cmdopts->max_idle_threads;
+
+		fuse_cfg_clone_fd = cmdopts->clone_fd;
+		fuse_cfg_max_idle_threads = cmdopts->max_idle_threads;
+
 		err = fuse_session_loop_mt(se,&lopts);
+#endif
 #else
 	if (mt) {
 		err = fuse_session_loop_mt(se);
@@ -2101,6 +2156,9 @@ int main(int argc, char *argv[]) {
 		fuse_opt_insert_arg(&args, 1, "-odev");
 	}
 	remove_mfsmount_magic(&args);
+#if FUSE_USE_VERSION >= FUSE_MAKE_VERSION(3, 12)
+	fuse_opt_insert_arg(&args, 1, "-omax_threads=250");
+#endif
 
 #ifdef ARGS_DEBUG
 	dump_args("combined_args_before_fuse_parse_cmdline",&args);

@@ -593,9 +593,28 @@ fi
 
 AM_CONDITIONAL([WITH_BDEV], [test "$bdev" != "no" -a "$enable_mfsbdev" != "no"])
 
+dnl test for fuse3 > 3.2.1 should use version 3.4 - it is kept for Centos 7 only
 if test "$fuse" != "no" -a "enable_mfsmount" != "no"; then
 	if test -n "$PKG_CONFIG"; then
-		PKG_CHECK_MODULES([FUSE], [fuse3 >= 3.2.1], [AC_DEFINE([HAVE_FUSE3],[1],[libfuse3 detected])] , [ PKG_CHECK_MODULES([FUSE], [fuse >= 2.6], , [fuse=no]) ])
+		PKG_CHECK_MODULES([FUSE], [fuse3 >= 3.12],
+			[
+				AC_DEFINE([HAVE_FUSE3], [1], [libfuse3 detected])
+				AC_DEFINE([HAVE_FUSE312], [1], [libfuse 3.12+ detected])
+			],
+			[
+				PKG_CHECK_MODULES([FUSE], [fuse3 >= 3.2.1],
+					[
+						AC_DEFINE([HAVE_FUSE3], [1], [libfuse3 detected])
+					],
+					[
+						PKG_CHECK_MODULES([FUSE], [fuse >= 2.6],
+							[],
+							[fuse=no]
+						)
+					]
+				)
+			]
+		)
 	else
 		echo "no pkg-config - can't check FUSE version"
 		fuse=no

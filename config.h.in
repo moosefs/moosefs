@@ -140,6 +140,9 @@
 /* libfuse3 detected */
 #undef HAVE_FUSE3
 
+/* libfuse 3.12+ detected */
+#undef HAVE_FUSE312
+
 /* libfuse has function fuse_version */
 #undef HAVE_FUSE_VERSION
 

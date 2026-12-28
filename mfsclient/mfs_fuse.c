@@ -5760,7 +5760,7 @@ int mfs_setfacl(fuse_req_t req,fuse_ino_t ino,uint32_t uid,uint8_t aclxattr,cons
 	return fs_setfacl(ino,uid,aclxattr,userperm,groupperm,otherperm,maskperm,namedusers,namedgroups,namedacls,(namedusers+namedgroups)*6);
 }
 
-#if defined(__APPLE__)
+#ifdef XATTR_HAS_POSITION
 void mfs_setxattr (fuse_req_t req, fuse_ino_t ino, const char *name, const char *value, size_t size, int flags, uint32_t position) {
 #else
 void mfs_setxattr (fuse_req_t req, fuse_ino_t ino, const char *name, const char *value, size_t size, int flags) {
@@ -5861,7 +5861,7 @@ void mfs_setxattr (fuse_req_t req, fuse_ino_t ino, const char *name, const char 
 	fuse_reply_err(req,0);
 }
 
-#if defined(__APPLE__)
+#ifdef XATTR_HAS_POSITION
 void mfs_getxattr (fuse_req_t req, fuse_ino_t ino, const char *name, size_t size, uint32_t position) {
 #else
 void mfs_getxattr (fuse_req_t req, fuse_ino_t ino, const char *name, size_t size) {

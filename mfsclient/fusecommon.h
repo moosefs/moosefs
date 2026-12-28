@@ -5,11 +5,17 @@
 #include "config.h"
 #endif
 
-#ifdef HAVE_FUSE3
-#define FUSE_USE_VERSION 34
+#ifdef HAVE_FUSE312
+#  define FUSE_USE_VERSION 312
 #else
-#define FUSE_USE_VERSION 29
+#  ifdef HAVE_FUSE3
+#    define FUSE_USE_VERSION 34
+#  else
+#    define FUSE_USE_VERSION 29
+#  endif
 #endif
+
+#define FUSE_DARWIN_ENABLE_EXTENSIONS 0
 
 #include <fuse_lowlevel.h>
 

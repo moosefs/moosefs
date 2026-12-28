@@ -4640,7 +4640,11 @@ static inline uint16_t chunk_server_new_csid(void) {
 	// take first element from free list
 	csid = csfreehead;
 	csfreehead = cstab[csid].next;
-	cstab[csfreehead].prev = MAXCSCOUNT;
+	if (csfreehead==MAXCSCOUNT) {
+		csfreetail = MAXCSCOUNT;
+	} else {
+		cstab[csfreehead].prev = MAXCSCOUNT;
+	}
 	// add to used list
 	if (csusedhead<MAXCSCOUNT) {
 		cstab[csusedhead].prev = csid;
@@ -4649,6 +4653,10 @@ static inline uint16_t chunk_server_new_csid(void) {
 //	cstab[csid].prev = MAXCSCOUNT; // not necessary - it was first element in free list
 	csusedhead = csid;
 	return csid;
+}
+
+int chunk_cstab_full(void) {
+	return (csfreehead==MAXCSCOUNT)?1:0;
 }
 
 uint16_t chunk_server_connected(void *ptr) {

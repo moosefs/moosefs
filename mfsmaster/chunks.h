@@ -24,8 +24,9 @@
 #include <inttypes.h>
 #include "bio.h"
 #include "storageclass.h"
+#include "MFSCommunication.h"
 
-#define MAXCSCOUNT 10000
+#define MAXCSCOUNT MFS_CS_COUNT_MAX
 
 #define CHUNK_OP_DELETE_TRY     0
 #define CHUNK_OP_REPLICATE_TRY  1
@@ -112,6 +113,7 @@ void chunk_got_status_data(uint64_t chunkid,const char *servdesc,uint16_t csid,u
 /* ---- */
 uint8_t chunk_get_mfrstatus(uint16_t csid);
 
+int chunk_cstab_full(void);
 uint16_t chunk_server_connected(void *ptr);
 
 void chunk_server_has_chunk(uint16_t csid,uint64_t chunkid,uint8_t ecid,uint32_t version);

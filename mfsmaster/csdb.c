@@ -225,6 +225,10 @@ void* csdb_new_connection(uint32_t ip,uint16_t port,uint16_t csid,void *eptr) {
 		}
 		return csidptr;
 	}
+	if (servers>=MFS_CS_COUNT_MAX) {
+		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"csdb: server not found (%s:%"PRIu16"), no more available slots - rejecting",strip,port);
+		return NULL;
+	}
 	mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"csdb: server not found (%s:%"PRIu16",%"PRIu16"), add it to database",strip,port,csid);
 	csptr = malloc(sizeof(csdbentry));
 	passert(csptr);

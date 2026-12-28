@@ -2645,6 +2645,11 @@ void matocsserv_register(matocsserventry *eptr,const uint8_t *data,uint32_t leng
 			eptr->todelusedspace = get64bit(&data);
 			eptr->todeltotalspace = get64bit(&data);
 			eptr->todelchunkscount = get32bit(&data);
+			if (chunk_cstab_full()) {
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"can't accept chunkserver %s (cstab full)",eptr->servdesc);
+				eptr->mode = KILL;
+				return;
+			}
 			if (eptr->servip==0) {
 				eptr->servip = eptr->peerip;
 			}

@@ -6836,31 +6836,32 @@ uint8_t fs_readdir_size(uint32_t rootinode,uint8_t sesflags,uint32_t inode,uint3
 	} else {
 		e = fsnodes_edgeid_find(nedgeid);
 	}
-	if (e==NULL) {
-		if (fsnodes_node_find_ext(rootinode,sesflags,&inode,NULL,&p,0)==0) {
-			return MFS_ERROR_ENOENT;
-		}
-		if (p->type!=TYPE_DIRECTORY) {
-			return MFS_ERROR_ENOTDIR;
-		}
-		if (nedgeid==0) {
-			if (flags&GETDIR_FLAG_WITHATTR) {
-				if (!fsnodes_access_ext(p,uid,gids,gid,MODE_MASK_R|MODE_MASK_X,sesflags)) {
-					return MFS_ERROR_EACCES;
-				}
-			} else {
-				if (!fsnodes_access_ext(p,uid,gids,gid,MODE_MASK_R,sesflags)) {
-					return MFS_ERROR_EACCES;
-				}
+	if (fsnodes_node_find_ext(rootinode,sesflags,&inode,NULL,&p,0)==0) {
+		return MFS_ERROR_ENOENT;
+	}
+	if (p->type!=TYPE_DIRECTORY) {
+		return MFS_ERROR_ENOTDIR;
+	}
+	if (nedgeid==0) {
+		if (flags&GETDIR_FLAG_WITHATTR) {
+			if (!fsnodes_access_ext(p,uid,gids,gid,MODE_MASK_R|MODE_MASK_X,sesflags)) {
+				return MFS_ERROR_EACCES;
 			}
 		} else {
-			e=p->data.ddata.children;
-			while (e && e->edgeid < nedgeid) {
-				e = e->nextchild;
+			if (!fsnodes_access_ext(p,uid,gids,gid,MODE_MASK_R,sesflags)) {
+				return MFS_ERROR_EACCES;
 			}
 		}
+	}
+	if (e==NULL) {
+		e=p->data.ddata.children;
+		while (e && e->edgeid < nedgeid) {
+			e = e->nextchild;
+		}
 	} else {
-		p = e->parent;
+		if (p!=e->parent) {
+			return MFS_ERROR_EINVAL;
+		}
 	}
 	*dnode = p;
 	*dedge = e;

@@ -6506,7 +6506,7 @@ void chunk_do_jobs(chunk *c,uint8_t mode,uint32_t now,uint8_t extrajob) {
 					return;
 				}
 			} else if (bitcount(wvcmask4|tdwmask4)>=3+goal) {
-				if (chunk_fix_wrong_version_ec(c,7+goal,0x0F,0x10,0x1C)) {
+				if (chunk_fix_wrong_version_ec(c,3+goal,0x0F,0x10,0x1C)) {
 					job_exit_reasons[c->sclassid][FIXED_EC4_VERSION]++;
 					return;
 				}

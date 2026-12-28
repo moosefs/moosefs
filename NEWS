@@ -11,6 +11,7 @@ This file lists noteworthy changes in MooseFS.
   - (master) moved test for cstab being full to non-pro section
   - (master) removed condition preventing storing closed sessions (leader-follower desync - pro only)
   - (bdev) fix NBD device allocation races (also between daemons), enable FLUSH support, fix reconnect fd races, disable lookup cache and show inode in 'list'
+  - (cs) fixed truncate and duptrunc ops to check crc of the last (truncated) block before actual truncate
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

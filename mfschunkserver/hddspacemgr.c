@@ -4876,6 +4876,8 @@ static int hdd_int_version(uint64_t chunkid,uint32_t version,uint32_t newversion
 static int hdd_int_truncate(uint64_t chunkid,uint32_t version,uint32_t newversion,uint32_t length) {
 	int status;
 	uint8_t *ptr,vbuff[4];
+	const uint8_t *rptr;
+	uint32_t bcrc;
 	chunk *c;
 	uint32_t blocks;
 	uint32_t i;
@@ -4957,6 +4959,41 @@ static int hdd_int_truncate(uint64_t chunkid,uint32_t version,uint32_t newversio
 		uint32_t blocknum = length>>MFSBLOCKBITS;
 		uint32_t blockpos = length&MFSCHUNKBLOCKMASK;
 		uint32_t blocksize = length&MFSBLOCKMASK;
+		if (blocksize>0) { // before truncate check current crc of the block that will be the last one after truncate
+#ifdef PRESERVE_BLOCK
+			if (c->blockno!=blocknum) {
+
+				if (mypread(c->fd,c->block,MFSBLOCKSIZE,c->hdrsize+CHUNKCRCSIZE+blockpos)!=MFSBLOCKSIZE) {
+#else /* PRESERVE_BLOCK */
+			if (mypread(c->fd,blockbuffer,MFSBLOCKSIZE,c->hdrsize+CHUNKCRCSIZE+blockpos)!=MFSBLOCKSIZE) {
+#endif /* PRESERVE_BLOCK */
+				hdd_error_occurred(c,1);	// uses and preserves errno !!!
+				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"truncate_chunk: file:%s - read error",fname);
+				hdd_io_end(c);
+				hdd_chunk_release(c);
+				return MFS_ERROR_IO;
+			}
+			hdd_stats_read(MFSBLOCKSIZE);
+			rptr = (c->crc)+(4*blocknum);
+			bcrc = get32bit(&rptr);
+#ifdef PRESERVE_BLOCK
+			if (bcrc != mycrc32(0,c->block,MFSBLOCKSIZE)) {
+#else /* PRESERVE_BLOCK */
+			if (bcrc != mycrc32(0,blockbuffer,MFSBLOCKSIZE)) {
+#endif /* PRESERVE_BLOCK */
+				errno = 0;	// set anything to errno
+				hdd_error_occurred(c,1);	// uses and preserves errno !!!
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"truncate_chunk: file:%s - crc error",fname);
+				hdd_io_end(c);
+				hdd_chunk_release(c);
+				return MFS_ERROR_IO;
+			}
+
+#ifdef PRESERVE_BLOCK
+			c->blockno = blocknum;
+			}
+#endif
+		}
 		if (ftruncate(c->fd,c->hdrsize+CHUNKCRCSIZE+length)<0) {
 			hdd_error_occurred(c,1);	// uses and preserves errno !!!
 			mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"truncate_chunk: file:%s - ftruncate error",fname);
@@ -4978,29 +5015,13 @@ static int hdd_int_truncate(uint64_t chunkid,uint32_t version,uint32_t newversio
 				return MFS_ERROR_IO;
 			}
 #ifdef PRESERVE_BLOCK
-			if (c->blockno!=blocknum) {
-
-				if (mypread(c->fd,c->block,blocksize,c->hdrsize+CHUNKCRCSIZE+blockpos)!=(signed)blocksize) {
-#else /* PRESERVE_BLOCK */
-			if (mypread(c->fd,blockbuffer,blocksize,c->hdrsize+CHUNKCRCSIZE+blockpos)!=(signed)blocksize) {
-#endif /* PRESERVE_BLOCK */
-				hdd_error_occurred(c,1);	// uses and preserves errno !!!
-				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"truncate_chunk: file:%s - read error",fname);
-				hdd_io_end(c);
-				hdd_chunk_release(c);
-				return MFS_ERROR_IO;
-			}
-			hdd_stats_read(blocksize);
-#ifdef PRESERVE_BLOCK
-			}
 			memset(c->block+blocksize,0,MFSBLOCKSIZE-blocksize);
-			c->blockno = blocknum;
-			i = mycrc32_zeroexpanded(0,c->block,blocksize,MFSBLOCKSIZE-blocksize);
+			bcrc = mycrc32_zeroexpanded(0,c->block,blocksize,MFSBLOCKSIZE-blocksize);
 #else /* PRESERVE_BLOCK */
-			i = mycrc32_zeroexpanded(0,blockbuffer,blocksize,MFSBLOCKSIZE-blocksize);
+			bcrc = mycrc32_zeroexpanded(0,blockbuffer,blocksize,MFSBLOCKSIZE-blocksize);
 #endif /* PRESERVE_BLOCK */
 			ptr = (c->crc)+(4*blocknum);
-			put32bit(&ptr,i);
+			put32bit(&ptr,bcrc);
 			blocknum++;
 			c->crcchanged = 1;
 			c->diskusage = 0;
@@ -5032,10 +5053,11 @@ static int hdd_int_truncate(uint64_t chunkid,uint32_t version,uint32_t newversio
 static int hdd_int_duptrunc(uint64_t chunkid,uint32_t version,uint32_t newversion,uint64_t copychunkid,uint32_t copyversion,uint32_t length) {
 	folder *f;
 	uint8_t *ptr,vbuff[4];
+	const uint8_t *rptr;
 	uint16_t block;
 	uint16_t blocks;
 	int32_t retsize;
-	uint32_t crc;
+	uint32_t bcrc;
 	int status;
 	chunk *c,*oc;
 	const uint8_t *writeptr;
@@ -5463,17 +5485,18 @@ static int hdd_int_duptrunc(uint64_t chunkid,uint32_t version,uint32_t newversio
 //				}
 			}
 			block = blocks-1;
+			// read the whole last block to check CRC before calculating the new one.
 #ifdef PRESERVE_BLOCK
 			if (oc->blockno==block) {
-				memcpy(c->block,oc->block,blocksize);
-				retsize = blocksize;
+				memcpy(c->block,oc->block,MFSBLOCKSIZE);
+				retsize = MFSBLOCKSIZE;
 			} else {
-				retsize = mypread(oc->fd,c->block,blocksize,c->hdrsize+CHUNKCRCSIZE+(((uint32_t)block)<<MFSBLOCKBITS));
+				retsize = mypread(oc->fd,c->block,MFSBLOCKSIZE,c->hdrsize+CHUNKCRCSIZE+(((uint32_t)block)<<MFSBLOCKBITS));
 			}
 #else /* PRESERVE_BLOCK */
-			retsize = read(oc->fd,blockbuffer,blocksize);
+			retsize = read(oc->fd,blockbuffer,MFSBLOCKSIZE);
 #endif /* PRESERVE_BLOCK */
-			if (retsize!=(signed)blocksize) {
+			if (retsize!=MFSBLOCKSIZE) {
 				hdd_error_occurred(oc,1);	// uses and preserves errno !!!
 				hdd_generate_filename(ofname,oc); // preserves errno !!!
 				hdd_generate_filename(fname,c); // preserves errno !!!
@@ -5485,14 +5508,42 @@ static int hdd_int_duptrunc(uint64_t chunkid,uint32_t version,uint32_t newversio
 				hdd_chunk_release(oc);
 				return MFS_ERROR_IO;
 			}
+			rptr = hdrbuffer+c->hdrsize+4*block;
+			bcrc = get32bit(&rptr);
 #ifdef PRESERVE_BLOCK
 			if (oc->blockno!=block) {
-				hdd_stats_read(blocksize);
+				hdd_stats_read(MFSBLOCKSIZE);
+			}
+			if (bcrc != mycrc32(0,c->block,MFSBLOCKSIZE)) {
+				errno = 0;
+				hdd_error_occurred(oc,1);	// uses and preserves errno !!!
+				hdd_generate_filename(ofname,oc); // preserves errno !!!
+				hdd_generate_filename(fname,c); // preserves errno !!!
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"duptrunc_chunk: file:%s - crc error",ofname);
+				hdd_io_end(c);
+				unlink(fname);
+				hdd_chunk_delete(c);
+				hdd_io_end(oc);
+				hdd_chunk_release(oc);
+				return MFS_ERROR_IO;
 			}
 			memset(c->block+blocksize,0,MFSBLOCKSIZE-blocksize);
 			writeptr = c->block;
 #else /* PRESERVE_BLOCK */
-			hdd_stats_read(blocksize);
+			hdd_stats_read(MFSBLOCKSIZE);
+			if (bcrc != mycrc32(0,blockbuffer,MFSBLOCKSIZE)) {
+				errno = 0;
+				hdd_error_occurred(oc,1);	// uses and preserves errno !!!
+				hdd_generate_filename(ofname,oc); // preserves errno !!!
+				hdd_generate_filename(fname,c); // preserves errno !!!
+				mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"duptrunc_chunk: file:%s - crc error",ofname);
+				hdd_io_end(c);
+				unlink(fname);
+				hdd_chunk_delete(c);
+				hdd_io_end(oc);
+				hdd_chunk_release(oc);
+				return MFS_ERROR_IO;
+			}
 			memset(blockbuffer+blocksize,0,MFSBLOCKSIZE-blocksize);
 			writeptr = blockbuffer;
 #endif /* PRESERVE_BLOCK */
@@ -5546,13 +5597,13 @@ static int hdd_int_duptrunc(uint64_t chunkid,uint32_t version,uint32_t newversio
 			} else {
 				truncneeded = 0;
 			}
-			ptr = hdrbuffer+c->hdrsize+4*(blocks-1);
+			ptr = hdrbuffer+c->hdrsize+4*block;
 #ifdef PRESERVE_BLOCK
-			crc = mycrc32_zeroexpanded(0,c->block,blocksize,MFSBLOCKSIZE-blocksize);
+			bcrc = mycrc32_zeroexpanded(0,c->block,blocksize,MFSBLOCKSIZE-blocksize);
 #else /* PRESERVE_BLOCK */
-			crc = mycrc32_zeroexpanded(0,blockbuffer,blocksize,MFSBLOCKSIZE-blocksize);
+			bcrc = mycrc32_zeroexpanded(0,blockbuffer,blocksize,MFSBLOCKSIZE-blocksize);
 #endif /* PRESERVE_BLOCK */
-			put32bit(&ptr,crc);
+			put32bit(&ptr,bcrc);
 #ifdef PRESERVE_BLOCK
 			c->blockno = block;
 #endif /* PRESERVE_BLOCK */

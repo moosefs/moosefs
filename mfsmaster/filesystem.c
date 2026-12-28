@@ -6546,7 +6546,7 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 		return MFS_ERROR_EPERM;
 	}
 	if (srcnode->type==TYPE_DIRECTORY) {
-		if (fsnodes_isancestor(srcnode,dwd)) {
+		if (srcnode==dwd || fsnodes_isancestor(srcnode,dwd)) {
 			return MFS_ERROR_EINVAL;
 		}
 		if (parent_src!=parent_dst && (sesflags&SESFLAG_METARESTORE)==0 && (!fsnodes_access_ext(srcnode,uid,gids,gid,MODE_MASK_W,sesflags))) { // '..' link has to be formally changed during such operation - we need 'W' access
@@ -6562,6 +6562,9 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 		if (rmode==MFS_RENAME_NOREPLACE) {
 			return MFS_ERROR_EEXIST;
 		}
+		if (de->child==se->child) { // src and dst is the same object - silently ignore this operation
+			return MFS_STATUS_OK;
+		}
 		if ((sesflags&SESFLAG_METARESTORE)==0 && (dwd->eattr & EATTR_APPENDONLY)) {
 			return MFS_ERROR_EPERM;
 		}
@@ -6573,7 +6576,7 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 				return MFS_ERROR_EPERM;
 			}
 			if (dstnode->type==TYPE_DIRECTORY) {
-				if (fsnodes_isancestor(dstnode,swd)) {
+				if (dstnode==swd || fsnodes_isancestor(dstnode,swd)) {
 					return MFS_ERROR_EINVAL;
 				}
 				if (parent_src!=parent_dst && (sesflags&SESFLAG_METARESTORE)==0 && (!fsnodes_access_ext(dstnode,uid,gids,gid,MODE_MASK_W,sesflags))) { // '..' link has to be formally changed during such operation - we need 'W' access
@@ -6581,6 +6584,9 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 				}
 			}
 		} else {
+			if ((sesflags&SESFLAG_METARESTORE)==0 && (dstnode->eattr&(EATTR_UNDELETABLE|EATTR_IMMUTABLE|EATTR_APPENDONLY))) {
+				return MFS_ERROR_EPERM;
+			}
 			if (delflags&1) { // unlink is not allowed in this session
 				if (dstnode->type!=TYPE_DIRECTORY) {
 					return MFS_ERROR_EPERM;
@@ -6590,6 +6596,12 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 				if (dstnode->type==TYPE_DIRECTORY) {
 					return MFS_ERROR_EPERM;
 				}
+			}
+			if (srcnode->type==TYPE_DIRECTORY && dstnode->type!=TYPE_DIRECTORY) {
+				return MFS_ERROR_ENOTDIR;
+			}
+			if (dstnode->type==TYPE_DIRECTORY && srcnode->type!=TYPE_DIRECTORY) {
+				return MFS_ERROR_EISDIR;
 			}
 			if (dstnode->type==TYPE_DIRECTORY && dstnode->data.ddata.children!=NULL) {
 				return MFS_ERROR_ENOTEMPTY;
@@ -6689,7 +6701,7 @@ uint8_t fs_univ_move(uint32_t ts,uint32_t rootinode,uint8_t sesflags,uint32_t pa
 		fsnodes_link(ts,dwd,srcnode,nleng_dst,name_dst);
 		fsnodes_link(ts,swd,dstnode,nleng_src,name_src);
 	} else {
-		if (de) {
+		if (de && de->child!=se->child) { // here 'de' should be always != 'se'
 			fsnodes_unlink(ts,de);
 		}
 		fsnodes_remove_edge(ts,se);

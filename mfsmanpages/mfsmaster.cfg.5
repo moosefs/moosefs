@@ -198,7 +198,7 @@ avoid using same ip/rack for different chunk copies (default is 0)
 .br
 2 - avoid storing more than one copy on chunkservers using IP number from the same rack id
 .br
-\fbNOTICE!\fP This parameter is available for backward compatibility purposes and should not be set 
+\fBNOTICE!\fP This parameter is available for backward compatibility purposes and should not be set 
 to a value other than 0. Instead, distinguish feature from storage classes should be used. 
 However, if it is set to a value other than 0, it will override any distinguish definition in 
 storage classes. For more information about storage classes and distinguish feature refer to
@@ -289,7 +289,7 @@ Define limit for number of hardlinks allowed for one object (default is 32767; p
 .B INODE_REUSE_DELAY
 Delay time after which inodes of deleted objects will be reused. BE AWARE if you change this value below 1 day you MUST ensure that this value is higher than any of the following timeouts in all clients:
 \fBmfsattrcacheto\fP, \fBmfsxattrcacheto\fP, \fBmfsentrycacheto\fP, \fBmfsdirentrycacheto\fP, \fBmfsnegentrycacheto\fP, \fBmfssymlinkcacheto\fP. (default is 1d; possible values are from 300 to 3000000 seconds); for value formatting see TIME
-TP
+.TP
 .B DEFAULT_EC_DATA_PARTS
 How many data parts should the system use when old style EC definition is in use (@n instead of @8+n or @4+n; default is 8; possible values are 4 or 8)
 .SH NOTES

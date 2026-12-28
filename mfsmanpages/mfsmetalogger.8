@@ -43,23 +43,27 @@ log undefined configuration values (when default is assumed)
 do not attempt to increase limit of core dump size
 .TP
 \fB\-t\fP \fILOCKTIMEOUT\fP
-how long to wait for lockfile (in seconds; default is 60 seconds)
+how long to wait for lockfile (in seconds; default is 1800 seconds)
 .TP
 \fIACTION\fP
 tells metalogger to perform one of the following actions:
 .RS 
 .IP start 9
-Start metalogger process if the process is not already running, otherwise display error message.
+(default action) Start metalogger process if the process is not already running, otherwise display error message.
 .IP stop 
 Stop metalogger process if the process is running, otherwise display error message.
 .IP restart 
-(default action) If the metalogger process is running, restart it, if it's not running, start it. 
+If the metalogger process is running, restart it, if it's not running, start it. 
+.IP try-restart 
+If the metalogger process is running, restart it, otherwise display an error message.
 .IP reload
 Send a signal to metalogger process to reload config files.
 .IP info
 Send a signal to metalogger process to dump debug information file in working directory.
 .IP test
 Displays "mfsmetalogger pid: PID" if the metalogger is running (and return 0) or  "mfsmetalogger is not running" otherwise (and return 1).
+.IP status
+Same as \fBtest\fP.
 .IP kill
 Send termination signal to metalogger process.
 .IP restore

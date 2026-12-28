@@ -85,14 +85,23 @@ authenticate to MooseFS master using directly given \fIMD5\fP (only if
 \fB\-o mfsdonotrememberpassword\fP
 do not remember password in memory - more secure, but when session is lost then new session is created without password
 .TP
+\fB\-o nonempty\fP
+allow to mount MFS in a non-empty directory. Notice! This option is available to use only if the locally installed FUSE library allows it.
+.TP
 \fB\-o mfsdebug\fP
 print some MooseFS-specific debugging information
 .TP
 \fB\-o mfsmemlock\fP
 try to lock memory (all allocated memory will be mapped to physical RAM - which also means no swapping)
 .TP
-\fB\-o allowoomkiller\fP
+\fB\-o mfsallowoomkiller\fP
 do not disable out of memory killer (Linux only)
+.TP
+\fB\-o mfslogminlevel=\fP\fILEVEL\fP
+minimal message level to log ([D]EBUG,[I]NFO,[N]OTICE,[W]ARNING or [E]RROR - default is INFO)
+.TP
+\fB\-o mfslogelevateto=\fP\fILEVEL\fP
+send messages with log level lower than \fILEVEL\fP to syslog as \fILEVEL\fP (levels as above - default is NOTICE)
 .TP
 \fB\-o mfslimitarenas=\fP\fIN\fP
 if N>0 then limit glibc malloc arenas (Linux only - default: 4)
@@ -110,7 +119,7 @@ sgid bit should be copied during mkdir operation (default depends on operating s
 set sugid clear mode (see \fBSUGID CLEAR MODES\fP; default depends on operating system)
 .TP
 \fB\-o mfscachemode=\fP\fICMODE\fP
-set cache mode (see \fBDATA CACHE MODES\fP; default is AUTO)
+set cache mode (see \fBDATA CACHE MODES\fP; default is FBSDAUTO on FreeBSD, AUTO on all other OSes)
 .TP
 \fB\-o mfscachefiles\fP
 (deprecated) preserve file data in cache (equivalent to '\fB\-o mfscachemode=YES\fP')
@@ -231,8 +240,9 @@ standard behavior in most file systems on Linux (directories not changed, others
 standard behavior in XFS on Linux (like EXT but directories are changed by unprivileged users)
 .SS DATA CACHE MODES
 There are four cache modes: \fBDIRECT\fP, \fBNO\fP, \fBYES\fP and \fBAUTO\fP. Default option
-is \fBAUTO\fP and you shuldn't change it unless you really know what you are
+is \fBAUTO\fP and you shouldn't change it unless you really know what you are
 doing. In \fBAUTO\fP mode data cache is managed automatically by mfsmaster.
+On FreeBSD there is an additional mode called \fBFBSDAUTO\fP, which is the default there.
 .TP
 \fBDIRECT\fP
 forces direct io (bypasses cache)
@@ -245,6 +255,9 @@ always allow files data to be kept in cache (dangerous)
 .TP
 \fBAUTO\fP
 file cache is managed by mfsmaster automatically (should be very safe and efficient)
+.TP
+\fBFBSDAUTO\fP
+(mode available on FreeBSD system only) AUTO, but if the system detects a kernel that might have problems with AUTO mode it falls back to DIRECT mode
 .SS LABEL EXPRESSIONS
 \fBLABELEXPR\fP grammar:
 .TP 11

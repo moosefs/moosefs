@@ -22,7 +22,7 @@ typedef struct _path_lookup_cache {
 	// key not in hash
 	uint32_t uid;
 	uint32_t gidcnt;
-	uint32_t gidtab[MFS_NGROUPS_MAX];
+	uint32_t gidtab[MFS_NGROUPS_MAX+1];
 	// data
 	uint32_t parent;
 	uint32_t inode;

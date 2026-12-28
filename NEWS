@@ -7,6 +7,7 @@ This file lists noteworthy changes in MooseFS.
   - (master) added overflow protection in mass resolve path (reported by Min P. Hong "SEWORKS")
   - (master) fixed ecid condition
   - (metadump) fixed buffer size in chunk_load function
+  - (mfsio) fixed aux group buffer size
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

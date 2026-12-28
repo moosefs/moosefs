@@ -5956,6 +5956,11 @@ static int hdd_int_split(uint64_t chunkid,uint32_t version,uint8_t parts,uint32_
 			writeptr = blockptr;
 			rcrcptr = (oc->crc)+(4*block);
 			bcrc = get32bit(&rcrcptr);
+			if (bcrc!=mycrc32(0,blockptr,MFSBLOCKSIZE)) {
+				exitflags |= EXIT_FLAG_SRC_ERROR;
+				status = MFS_ERROR_CRC;
+				goto error;
+			}
 			srcptr[pos] = blockptr;
 			srccrc[pos] = bcrc;
 		}

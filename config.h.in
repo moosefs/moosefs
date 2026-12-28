@@ -96,6 +96,14 @@
 /* Define to 1 if you have the 'clock_gettime' function. */
 #undef HAVE_CLOCK_GETTIME
 
+/* Define to 1 if you have the declaration of 'NBD_CMD_FLUSH', and to 0 if you
+   don't. */
+#undef HAVE_DECL_NBD_CMD_FLUSH
+
+/* Define to 1 if you have the declaration of 'NBD_CMD_TRIM', and to 0 if you
+   don't. */
+#undef HAVE_DECL_NBD_CMD_TRIM
+
 /* Define to 1 if you have the declaration of 'strerror_r', and to 0 if you
    don't. */
 #undef HAVE_DECL_STRERROR_R

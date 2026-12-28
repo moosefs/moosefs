@@ -52,17 +52,18 @@ socket is specified via -l option, the default is used: /dev/mfs/nbdsock
 - stops the daemon
 .PP
 .B map
-- maps a file on mfs to be used as a block device
+- maps a file on mfs to be used as a block device; the file is looked up at the moment
+of mapping and the mapping keeps using this file until it is unmapped, even if the file
+at that path is later deleted or replaced
 .PP
 .B unmap
 - removes a mapping
 .PP
 .B list
-- lists current mappings
+- lists current mappings; every line contains: mapped file, device, link, size, blocksize, rwmode, ignore locks flag and mapped file's inode
 .PP
 .B resize
 - changes the size of a block device (requires kernel version 4.18 or higher)
-
 .SH OPTIONS
 .PP
 .B -H
@@ -182,10 +183,39 @@ specify preferred labels for choosing chunkservers during I/O
 .TP
 \fBmfsnbdtimeout=\fP\fIN\fP
 define maximum timeout in seconds before kernel gives up (default: 1800)
+.SH NOTES
+.SS MULTIPLE DAEMONS
+More than one mfsbdev daemon can run on one machine, e.g. one daemon for each MooseFS instance.
+Each daemon must use its own communication socket (\fB-l\fP), and the same socket must then be given
+to every command meant for that daemon.
+.PP
+Daemons reserve the nbd devices they use, so a device used by one daemon is never assigned to another
+one, also while the device is temporarily disconnected and being reconnected. The reservation is a lock
+on the file \fB/dev/mfs/.lock-nbd-\fP\fIMAJOR\fP\fB:\fP\fIMINOR\fP, held for as long as the mapping exists; it is released
+automatically when the mapping is removed or the daemon terminates (also when it is killed).
+.PP
+Only mfsbdev versions that reserve devices (4.59.3 or newer in the 4.x line, 5.2.4 or newer in the 5.x line) respect these reservations, so daemons of older versions
+should not be run on the same machine together with newer ones. Devices are not reserved against other
+nbd tools (e.g. \fBnbd-client\fP, \fBqemu-nbd\fP) - mfsbdev only skips devices that are already connected.
+.SS DATA DURABILITY
+Writes to a block device are cached by mfsbdev (see the \fBmfswritecachesize\fP option). The block devices
+support flush requests, so data written before a flush (e.g. \fBfsync\fP\|(2), \fBsync\fP\|(1), a journal commit
+of a filesystem on the device) is stored in MooseFS when the flush completes. All cached data is also
+written to MooseFS when the device is unmapped.
 .SH FILES
 .TP
 \fBmfsbdev.cfg\fP
 configuration file for MooseFS block device daemon; refer to \fBmfsbdev.cfg\fP\|(5) manual for details
+.TP
+\fB/dev/mfs/nbdsock\fP
+default communication socket of the daemon
+.TP
+\fB/dev/mfs/\fP\fILINKNAME\fP
+symbolic links to block devices of current mappings
+.TP
+\fB/dev/mfs/.lock-nbd-\fP\fIMAJOR\fP\fB:\fP\fIMINOR\fP
+lock files reserving nbd devices for mappings (see \fBMULTIPLE DAEMONS\fP); they are never removed, but
+\fB/dev\fP is kept in memory, so they disappear on reboot
 .SH EXAMPLES
 .PP
 .B mfsbdev start
@@ -202,6 +232,12 @@ configuration file for MooseFS block device daemon; refer to \fBmfsbdev.cfg\fP\|
 .PP
 .B mfsbdev unmap -n mytestvm
 - remove mapping that has link named \fBmytestvm\fP (uses link \fB/dev/mfs/mytestvm\fP).
+.PP
+.B mfsbdev start -H mfsmaster.other.domain -l /dev/mfs/other.sock
+- start a second nbd daemon on the same machine, for another MooseFS instance, with its own communication socket \fB/dev/mfs/other.sock\fP
+.PP
+.B mfsbdev map -l /dev/mfs/other.sock -f vm/disk1.img
+- add mapping to the second daemon; the device will be assigned automatically and will be different from all devices used by the first daemon
 .SH "REPORTING BUGS"
 Report bugs to <bugs@moosefs.com>.
 .SH COPYRIGHT

@@ -31,6 +31,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/ioctl.h>
 #include <sys/file.h>
 #include <fcntl.h>
@@ -51,6 +52,13 @@ enum {
 	NBD_CMD_FLUSH = 3,
 	NBD_CMD_TRIM = 4
 };
+// NBD_CMD_* are enum constants (in linux/nbd.h too), so their presence can't be tested
+// with '#ifdef' - configure checks them (AC_CHECK_DECLS) and sets HAVE_DECL_NBD_CMD_*;
+// here we have our own definitions, so mark them as available
+#undef HAVE_DECL_NBD_CMD_FLUSH
+#define HAVE_DECL_NBD_CMD_FLUSH 1
+#undef HAVE_DECL_NBD_CMD_TRIM
+#define HAVE_DECL_NBD_CMD_TRIM 1
 #define NBD_SET_SOCK    _IO( 0xab, 0 )
 #define NBD_SET_BLKSIZE _IO( 0xab, 1 )
 #define NBD_SET_SIZE    _IO( 0xab, 2 )
@@ -62,6 +70,7 @@ enum {
 #define NBD_DISCONNECT  _IO( 0xab, 8 )
 #define NBD_SET_TIMEOUT _IO( 0xab, 9 )
 #define NBD_SET_FLAGS   _IO( 0xab, 10)
+#define NBD_FLAG_SEND_FLUSH (1 << 2)
 #endif
 
 #ifdef HAVE_LINUX_FS_H
@@ -105,6 +114,10 @@ enum {
 
 #define NBD_ERR_SIZE 200
 
+// pending client connections on the control socket - clients connect non-blocking, so when
+// the queue is full connect() fails immediately with EAGAIN (seen with >7 parallel "map")
+#define NBD_LISTEN_BACKLOG 64
+
 static int NbdTimeout = 1800;
 
 /*
@@ -128,7 +141,8 @@ MFSNBD_REMOVE:
 
 MFSNBD_LIST:
 -> -
-<- devices:8 devices * [ mfspath:PATH device:NAME linkname:NAME size:64 ]
+<- devices:8 devices * [ mfspath:PATH device:NAME linkname:NAME size:64 blocksize:32 flags:32 ] devices * [ inode:64 ]
+   (inodes come after all device records, so older clients ignore them; older daemons don't send them)
 
 MFSNBD_RESIZE:
 -> mfspath:PATH device:NAME linkname:NAME size:64
@@ -148,10 +162,16 @@ typedef struct nbdcommon {
 	uint32_t flags;
 	int sp[2];
 	int mfsfd;
-	int nbdfd;
+	uint64_t inode; // inode of the file opened as mfsfd (may differ from the one at mfsfile path if the file was replaced)
+	int nbdfd; // -1 while the controller thread is reconnecting
+	int lockfd; // flock-ed lock file reserving the nbd device for this mapping (see nbd_lock_device)
+	pthread_mutex_t nbdfd_lock; // guards close/reopen of nbdfd (controller) against ioctls on it from the main thread (unmap/resize)
 	pthread_t ctrl_thread;
 	int active;
 	void *aqueue; // per bdev answer queues
+	uint32_t inflight; // worker jobs submitted for this device but not yet completed by a worker
+	pthread_mutex_t inflight_lock;
+	pthread_cond_t inflight_cond;
 } nbdcommon;
 
 typedef struct nbdrequest {
@@ -174,7 +194,48 @@ static void *workers_set;
 
 static bdlist *bdhead;
 
-static mfscfg mcfg;
+static mfscfg *mcfg;
+
+// libmfsio 4.x compatibility: 4.x has only mfs_set_defaults() on a caller-provided structure,
+// 5.x has mfs_make_cfg()/mfs_free_cfg(). Local equivalents keep the rest of this file identical
+// to the 5.x version (makes future syncing easier).
+static mfscfg mcfg_storage;
+
+static mfscfg* mfs_make_cfg(void) {
+	mfs_set_defaults(&mcfg_storage);
+	return &mcfg_storage;
+}
+
+static void mfs_free_cfg(mfscfg *cfg) {
+	if (cfg->masterhost!=NULL) {
+		free(cfg->masterhost);
+	}
+	if (cfg->masterport!=NULL) {
+		free(cfg->masterport);
+	}
+	if (cfg->masterpath!=NULL) {
+		free(cfg->masterpath);
+	}
+	if (cfg->masterbind!=NULL) {
+		free(cfg->masterbind);
+	}
+	if (cfg->masterpassword!=NULL) {
+		free(cfg->masterpassword);
+	}
+	if (cfg->mastermd5pass!=NULL) {
+		free(cfg->mastermd5pass);
+	}
+	if (cfg->mountpoint!=NULL) {
+		free(cfg->mountpoint);
+	}
+	if (cfg->preferedlabels!=NULL) {
+		free(cfg->preferedlabels);
+	}
+	if (cfg->logident!=NULL) {
+		free(cfg->logident);
+	}
+	memset(cfg,0,sizeof(mfscfg));
+}
 
 #ifdef NBD_DEBUG
 static const char* nbd_cmd_str(uint32_t cmd) {
@@ -185,10 +246,14 @@ static const char* nbd_cmd_str(uint32_t cmd) {
 			return "WRITE";
 		case NBD_CMD_DISC:
 			return "DISC";
+#if HAVE_DECL_NBD_CMD_FLUSH
 		case NBD_CMD_FLUSH:
 			return "FLUSH";
+#endif
+#if HAVE_DECL_NBD_CMD_TRIM
 		case NBD_CMD_TRIM:
 			return "TRIM";
+#endif
 	}
 	return "???";
 }
@@ -255,7 +320,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 				if (mfs_pread(nbdcp->mfsfd,r->data,r->length,r->offset)<0) {
 					r->status = errno;
 				} else {
-					r->status = errno;
+					r->status = 0;
 				}
 			}
 			break;
@@ -276,7 +341,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			mfs_fsync(nbdcp->mfsfd);
 			r->status = 0;
 			break;
-#ifdef NBD_CMD_FLUSH
+#if HAVE_DECL_NBD_CMD_FLUSH
 		case NBD_CMD_FLUSH:
 			if (nbdcp->flags & FLAG_READONLY) {
 				r->status = EROFS;
@@ -285,6 +350,7 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 			} else {
 				r->status = 0;
 			}
+			break;
 #endif
 		default:
 			// ignore other commands
@@ -292,6 +358,16 @@ void nbd_worker_fn(void *data,uint32_t workerscnt) {
 	}
 //	mfs_log(MFSLOG_SYSLOG,MFSLOG_DEBUG,"worker function for %s enqueue status %u (cmd:%s)",nbdcp->nbddevice,r->status,nbd_cmd_str(r->cmd));
 	squeue_put(nbdcp->aqueue,r);
+	// job is done - after squeue_put the worker no longer touches 'nbdcp';
+	// releasing the last in-flight job unblocks a device teardown waiting in nbd_stop().
+	// 'nbdcp' is guaranteed to be still alive here because teardown won't free it
+	// (or the answer queue / mfs fd) until 'inflight' drops to zero.
+	zassert(pthread_mutex_lock(&(nbdcp->inflight_lock)));
+	nbdcp->inflight--;
+	if (nbdcp->inflight==0) {
+		zassert(pthread_cond_signal(&(nbdcp->inflight_cond)));
+	}
+	zassert(pthread_mutex_unlock(&(nbdcp->inflight_lock)));
 }
 
 void* receive_thread(void *arg) {
@@ -353,9 +429,31 @@ void* receive_thread(void *arg) {
 		r->cmd = cmd;
 		r->cmdflags = cmdflags;
 		if (cmd==NBD_CMD_WRITE) {
-			readall(nbdcp->sp[0],r->data,length);
+			if (readall(nbdcp->sp[0],r->data,length)<0) {
+				// channel broke while reading the write payload - don't submit a job
+				// with incomplete/garbage data; behave as a disconnect instead
+				cmd = NBD_CMD_DISC;
+				r->cmd = cmd;
+			}
 		}
 //		nbd_worker_fn(r,0);
+		// account for the job before it is handed to the (shared) worker pool, so a
+		// worker can never decrement 'inflight' before it has been counted here
+		zassert(pthread_mutex_lock(&(nbdcp->inflight_lock)));
+		nbdcp->inflight++;
+		zassert(pthread_mutex_unlock(&(nbdcp->inflight_lock)));
+		if (cmd==NBD_CMD_DISC) {
+			// Half-close our end of the socketpair BEFORE queuing the DISC job. Two effects:
+			// (1) the kernel's recv on sp[1] sees EOF, so ioctl(NBD_DO_IT) in the controller
+			//     returns (replaces the old escape mechanism of replying to DISC);
+			// (2) the (pointless) DISC reply that send_thread will write then lands on a dead
+			//     socket and never reaches the kernel, so the cosmetic "Unexpected reply (0)"
+			//     is gone. Doing this BEFORE workers_newjob is essential: if we shut down
+			//     AFTER queuing, a fast worker (mfs_fsync returning immediately) can let
+			//     send_thread write the reply first and the kernel still logs it occasionally.
+			// Harmless if sp[0] is already dead (fabricated DISC) - shutdown() just errors.
+			shutdown(nbdcp->sp[0],SHUT_RDWR);
+		}
 		workers_newjob(workers_set,r);
 		if (cmd==NBD_CMD_DISC) {
 			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"receive thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
@@ -385,12 +483,20 @@ void* send_thread(void *arg) {
 		wptr = commbuff+4;
 		put32bit(&wptr,r->status);
 		memcpy(wptr,r->handle,8);
+		// NOTE: we intentionally send a reply even for NBD_CMD_DISC. Per the NBD protocol
+		// DISC expects no reply (and the kernel logs a cosmetic "Unexpected reply (0) ..."),
+		// but in this teardown design that reply is load-bearing: it is what makes the
+		// kernel's recv loop error out so ioctl(NBD_DO_IT) in nbd_controller_thread returns.
+		// Dropping it deadlocks unmap (NBD_DO_IT never returns -> pthread_join(ctrl) hangs ->
+		// the whole daemon control loop wedges). Removing it safely would require restructuring
+		// teardown to close the socket / break NBD_DO_IT another way (cf. upstream PR #754).
 		writeall(nbdcp->sp[0],commbuff,16);
 		if (r->cmd==NBD_CMD_READ && r->status==0) {
 			writeall(nbdcp->sp[0],r->data,r->length);
 		}
 		if (r->cmd==NBD_CMD_DISC) {
 			mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"send thread for %s ending (cmd:DISC)",nbdcp->nbddevice);
+			free(r);
 			return NULL;
 		}
 		free(r);
@@ -474,7 +580,8 @@ int nbd_open_device(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 		return -1;
 	}
 
-#if defined NBD_SET_FLAGS && defined NBD_FLAG_SEND_FLUSH && defined NBD_CMD_FLUSH
+// advertise flush only if we can handle NBD_CMD_FLUSH
+#if defined NBD_SET_FLAGS && defined NBD_FLAG_SEND_FLUSH && HAVE_DECL_NBD_CMD_FLUSH
 	err = ioctl(nbdcp->nbdfd, NBD_SET_FLAGS, NBD_FLAG_SEND_FLUSH);
 
 	if (err<0) {
@@ -487,6 +594,26 @@ int nbd_open_device(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 #endif
 
 	return 0;
+}
+
+// wait until every worker job that still references this device has finished.
+// Must be called only when receive_thread is not running (so 'inflight' can only
+// decrease), otherwise it may wait forever / miss newly submitted jobs.
+static void nbd_wait_inflight(nbdcommon *nbdcp) {
+	zassert(pthread_mutex_lock(&(nbdcp->inflight_lock)));
+	while (nbdcp->inflight>0) {
+		zassert(pthread_cond_wait(&(nbdcp->inflight_cond),&(nbdcp->inflight_lock)));
+	}
+	zassert(pthread_mutex_unlock(&(nbdcp->inflight_lock)));
+}
+
+// drop (free) any answers still sitting in the queue. Must be called only when
+// send_thread is not running and after nbd_wait_inflight(), so the queue is stable.
+static void nbd_flush_answers(nbdcommon *nbdcp) {
+	void *data;
+	while (squeue_tryget(nbdcp->aqueue,&data)==0) {
+		free(data);
+	}
 }
 
 void* nbd_controller_thread(void *arg) {
@@ -507,8 +634,10 @@ void* nbd_controller_thread(void *arg) {
 				break;
 			}
 		}
-		// run receive thread
-		while (nbdcp->active) {
+		// run receive thread - always when send thread is running, even if we are being stopped:
+		// send thread ends only after receive thread (via simulated DISC) feeds it the last answer,
+		// without receive thread pthread_join(send_th) below would hang forever
+		while (thflags&1) {
 			if (lwt_minthread_create(&recv_th,0,receive_thread,nbdcp)<0) {
 				sleep(1);
 			} else {
@@ -525,10 +654,15 @@ void* nbd_controller_thread(void *arg) {
 		}
 
 		ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
-		ioctl(nbdcp->nbdfd, NBD_DISCONNECT); // just in case send disconnect to make sure that send/receive threads will finish
+		// Wake any receive/send thread still blocked on the socketpair so the joins below
+		// can't hang. We used to call ioctl(NBD_DISCONNECT) here "just in case", but at this
+		// point NBD_DO_IT has already returned (device already disconnected), so that ioctl
+		// always failed and made the kernel log a cosmetic "Send disconnect failed -32"
+		// (EPIPE). shutdown() does the same wake-up (a plain close() does NOT unblock a
+		// thread sitting in read()) without invoking the kernel's disconnect path, so the
+		// log line is gone. Harmless if the socket is already shut down / threads already exited.
+		shutdown(nbdcp->sp[0], SHUT_RDWR);
 		ioctl(nbdcp->nbdfd, NBD_CLEAR_SOCK);
-		close(nbdcp->sp[0]);
-		close(nbdcp->sp[1]);
 
 		if (thflags&2) {
 			pthread_join(recv_th,NULL);
@@ -537,16 +671,40 @@ void* nbd_controller_thread(void *arg) {
 			pthread_join(send_th,NULL);
 		}
 		thflags = 0;
+		// close the socketpair only after both threads are gone - send thread still writes the
+		// DISC reply to sp[0]; closing earlier lets that write hit a reused descriptor number
+		// (e.g. a master/chunkserver connection or the control socket)
+		close(nbdcp->sp[0]);
+		close(nbdcp->sp[1]);
+		zassert(pthread_mutex_lock(&(nbdcp->nbdfd_lock)));
 		close(nbdcp->nbdfd);
+		nbdcp->nbdfd = -1;
+		zassert(pthread_mutex_unlock(&(nbdcp->nbdfd_lock)));
 
+		// This connection's receive/send threads are gone, but the shared worker pool
+		// may still be processing requests that were submitted for it. Wait for them to
+		// finish before reusing the answer queue / opening a new socket, then discard any
+		// answers left over from the dropped connection - otherwise, on reconnect, stale
+		// replies (carrying handles the freshly reconnected kernel never issued) would be
+		// written to the new socket and desynchronize/hang the nbd device in the kernel.
+		nbd_wait_inflight(nbdcp);
+		nbd_flush_answers(nbdcp);
+
+		// reopen under nbdfd_lock, so the main thread never sees a half-opened / already closed
+		// descriptor (nbd_open_device closes nbdfd on its error paths)
+		zassert(pthread_mutex_lock(&(nbdcp->nbdfd_lock)));
 		while (nbdcp->active) {
 			if (nbd_open_device(nbdcp,NULL)<0) {
+				nbdcp->nbdfd = -1;
+				zassert(pthread_mutex_unlock(&(nbdcp->nbdfd_lock)));
 				sleep(1);
+				zassert(pthread_mutex_lock(&(nbdcp->nbdfd_lock)));
 			} else {
 				thflags |= 4;
 				break;
 			}
 		}
+		zassert(pthread_mutex_unlock(&(nbdcp->nbdfd_lock)));
 	}
 
 	if (thflags&4) {
@@ -554,7 +712,10 @@ void* nbd_controller_thread(void *arg) {
 		ioctl(nbdcp->nbdfd, NBD_CLEAR_SOCK);
 		close(nbdcp->sp[0]);
 		close(nbdcp->sp[1]);
+		zassert(pthread_mutex_lock(&(nbdcp->nbdfd_lock)));
 		close(nbdcp->nbdfd);
+		nbdcp->nbdfd = -1;
+		zassert(pthread_mutex_unlock(&(nbdcp->nbdfd_lock)));
 	}
 	return NULL;
 }
@@ -629,6 +790,7 @@ void make_daemon(void) {
 	close(pipefd[0]);
 
 	f = open("/dev/null", O_RDWR, 0);
+	massert(f>=0,"cannot open /dev/null");
 	close(STDIN_FILENO);
 	sassert(dup(f)==STDIN_FILENO);
 	close(STDOUT_FILENO);
@@ -692,19 +854,158 @@ char* linkname_generate(char *linkname,const char *masterhost,const char *master
 	return ln;
 }
 
-char* find_free_nbddevice(void) {
-	int nbdfd;
+// Returns 1 if the given nbd device is already used by one of our mappings.
+// Kernel reports a non-zero size (BLKGETSIZE64) only after NBD_DO_IT has been
+// called in the controller thread, so a device that has just been mapped may
+// still look "free" to the kernel - our own list is the authoritative source.
+// bdhead is modified only by the main thread (requests are handled serially),
+// so no locking is needed here.
+static int nbd_device_in_use(const char *devname) {
+	bdlist *bdl;
+	struct stat st1,st2;
+	int st1ok;
+
+	st1ok = (stat(devname,&st1)==0 && S_ISBLK(st1.st_mode));
+	for (bdl=bdhead ; bdl!=NULL ; bdl=bdl->next) {
+		if (bdl->nbdcp->nbddevice==NULL) {
+			continue;
+		}
+		if (strcmp(bdl->nbdcp->nbddevice,devname)==0) {
+			return 1;
+		}
+		// the same device may be given by a different path (e.g. a symlink)
+		if (st1ok && stat(bdl->nbdcp->nbddevice,&st2)==0 && S_ISBLK(st2.st_mode) && st1.st_rdev==st2.st_rdev) {
+			return 1;
+		}
+	}
+	return 0;
+}
+
+// Reservation of nbd devices between independent mfsbdev daemons on one machine (e.g. one daemon
+// per MooseFS instance). bdhead (nbd_device_in_use) only covers our own mappings, and the kernel
+// reports size 0 both before NBD_DO_IT and while a mapping reconnects, so another daemon could
+// grab such a device. Each mapping therefore holds flock(LOCK_EX) on a lock file named after the
+// device number for its whole life (including reconnects).
+// - the block device itself is never locked or kept open: LOCK_EX on a block device tells udev
+//   to skip its events, and an open descriptor prevents the kernel from resetting the device
+//   after disconnect (reconnect would then fail)
+// - lock files are never removed - otherwise two daemons could hold locks on different inodes
+//   of "the same" file
+// - the kernel drops flock locks when the process dies, so there are no stale reservations
+// - lock files live in NBD_LINK_PREFIX (/dev/mfs) as hidden files: it is shared by all daemons
+//   (fixed path), exists on every udev system incl. very old ones (no /run there), and /dev is
+//   in memory, so the files disappear on reboot
+
+// returns lock fd (>=0) or -1 with errno set: EWOULDBLOCK means the device is reserved by another
+// mapping (another daemon, or another mapping of ours); lockname (if not NULL) gets the lock file path
+static int nbd_lock_device(const char *device,char *lockname,uint32_t lnsize) {
+	char lname[64];
+	struct stat st;
+	int fd,err,oflags;
+
+	if (stat(device,&st)<0) {
+		return -1;
+	}
+	if (!S_ISBLK(st.st_mode)) {
+		errno = ENOTBLK;
+		return -1;
+	}
+	snprintf(lname,sizeof(lname),NBD_LINK_PREFIX ".lock-nbd-%u:%u",(unsigned)major(st.st_rdev),(unsigned)minor(st.st_rdev));
+	lname[sizeof(lname)-1] = 0;
+	if (lockname!=NULL && lnsize>0) {
+		snprintf(lockname,lnsize,"%s",lname);
+		lockname[lnsize-1] = 0;
+	}
+	if (mkdir(NBD_LINK_PREFIX,0777)<0 && errno!=EEXIST) {
+		return -1;
+	}
+	oflags = O_RDWR|O_CREAT;
+#ifdef O_CLOEXEC
+	oflags |= O_CLOEXEC; // never let forked children (partition reread) inherit the reservation
+#endif
+#ifdef O_NOFOLLOW
+	oflags |= O_NOFOLLOW;
+#endif
+	fd = open(lname,oflags,0600);
+	if (fd<0) {
+		return -1;
+	}
+#ifndef O_CLOEXEC
+	fcntl(fd,F_SETFD,FD_CLOEXEC);
+#endif
+	if (flock(fd,LOCK_EX|LOCK_NB)<0) {
+		err = errno;
+		close(fd);
+		errno = (err==EAGAIN)?EWOULDBLOCK:err;
+		return -1;
+	}
+	return fd;
+}
+
+// device is connected according to the kernel (sysfs 'pid' exists while NBD_DO_IT runs) -
+// catches devices used by other nbd tools (nbd-client, qemu-nbd); missing sysfs = no information
+static int nbd_sysfs_connected(const char *device) {
+	struct stat st;
+	char path[96];
+	if (stat(device,&st)<0 || !S_ISBLK(st.st_mode)) {
+		return 0;
+	}
+	snprintf(path,sizeof(path),"/sys/dev/block/%u:%u/pid",(unsigned)major(st.st_rdev),(unsigned)minor(st.st_rdev));
+	path[sizeof(path)-1] = 0;
+	return (access(path,F_OK)==0)?1:0;
+}
+
+// lockfd==NULL: only check that some free device exists (no reservation) - used at daemon start
+// lockfd!=NULL: on success *lockfd holds the reservation of returned device
+// on failure errno: ENOENT/EACCES (no devices / no permission), other = lock file problem
+static char* find_free_nbddevice(int *lockfd,char *errmsg,uint32_t errsize) {
+	int nbdfd,lfd,err;
 	char devicename[50];
+	char lockname[64];
 	uint64_t size;
 	uint32_t i;
-	int err;
 
 	for (i=0;;i++) {
 		snprintf(devicename,50,"/dev/nbd%u",i);
 		devicename[49] = 0;
+		if (nbd_device_in_use(devicename)) {
+			continue;
+		}
+		lfd = -1;
+		if (lockfd!=NULL) {
+			// reserve first, check afterwards - otherwise another daemon could take it in between
+			lockname[0] = 0;
+			lfd = nbd_lock_device(devicename,lockname,sizeof(lockname));
+			if (lfd<0) {
+				if (errno==EWOULDBLOCK) {
+					continue; // reserved by another mapping
+				}
+				if (errno==ENOENT && access(devicename,F_OK)<0) {
+					errno = ENOENT;
+					return NULL; // no more /dev/nbdX devices
+				}
+				err = errno;
+				if (errmsg!=NULL) {
+					snprintf(errmsg,errsize,"can't reserve NBD device %s (lock file %s): %s",devicename,lockname,strerror(err));
+				}
+				errno = err;
+				return NULL;
+			}
+		}
+		if (nbd_sysfs_connected(devicename)) {
+			if (lfd>=0) {
+				close(lfd);
+			}
+			continue;
+		}
 		nbdfd = open(devicename,O_RDWR);
 		if (nbdfd<0) {
-			if (errno==ENOENT || errno==EACCES) {
+			err = errno;
+			if (lfd>=0) {
+				close(lfd);
+			}
+			if (err==ENOENT || err==EACCES) {
+				errno = err;
 				return NULL;
 			}
 		} else {
@@ -714,11 +1015,17 @@ char* find_free_nbddevice(void) {
 			err = ioctl(nbdfd,BLKGETSIZE64,&size);
 #endif
 			close(nbdfd);
+			if (err==0 && size==0) {
+				if (lockfd!=NULL) {
+					*lockfd = lfd;
+				}
+				return strdup(devicename);
+			}
+			if (lfd>=0) {
+				close(lfd);
+			}
 			if (err<0) {
 				return NULL;
-			}
-			if (size==0) {
-				return strdup(devicename);
 			}
 		}
 	}
@@ -776,6 +1083,67 @@ void nbd_force_partition_reread(nbdcommon *nbdcp) {
 	}
 }
 
+#define NBD_READY_TIMEOUT_MS 2000 // must stay well below client answer timeout (5s in nbd_add_mapping)
+#define NBD_READY_POLL_MS 10
+
+// Wait until the kernel considers the device connected (controller thread has
+// entered NBD_DO_IT): sysfs 'pid' attribute exists and size is non-zero.
+// Checked via /sys/dev/block/MAJ:MIN to avoid touching nbdfd (which is owned
+// by the controller thread) and to avoid opening the device itself.
+// If sysfs is not available, falls back to BLKGETSIZE64 on a fresh fd.
+// Returns 0 when ready, -1 on timeout.
+static int nbd_wait_ready(nbdcommon *nbdcp) {
+	struct stat st;
+	char sysdir[64],path[96];
+	uint32_t waited;
+	int havesys;
+
+	havesys = 0;
+	if (stat(nbdcp->nbddevice,&st)==0 && S_ISBLK(st.st_mode)) {
+		snprintf(sysdir,sizeof(sysdir),"/sys/dev/block/%u:%u",(unsigned)major(st.st_rdev),(unsigned)minor(st.st_rdev));
+		sysdir[sizeof(sysdir)-1] = 0;
+		havesys = (access(sysdir,F_OK)==0);
+	}
+
+	for (waited=0 ; waited<NBD_READY_TIMEOUT_MS ; waited+=NBD_READY_POLL_MS) {
+		uint64_t size = 0;
+		if (havesys) {
+			FILE *f;
+			unsigned long long sectors;
+			snprintf(path,sizeof(path),"%s/pid",sysdir);
+			path[sizeof(path)-1] = 0;
+			if (access(path,F_OK)==0) {
+				snprintf(path,sizeof(path),"%s/size",sysdir);
+				path[sizeof(path)-1] = 0;
+				f = fopen(path,"r");
+				if (f!=NULL) {
+					if (fscanf(f,"%llu",&sectors)==1) {
+						size = sectors * 512ULL;
+					}
+					fclose(f);
+				}
+			}
+		} else {
+			int fd = open(nbdcp->nbddevice,O_RDONLY);
+			if (fd>=0) {
+#ifdef IOCTL_INTOP
+				if (ioctl(fd,(int)BLKGETSIZE64,&size)<0) {
+#else
+				if (ioctl(fd,BLKGETSIZE64,&size)<0) {
+#endif
+					size = 0;
+				}
+				close(fd);
+			}
+		}
+		if (size>0) {
+			return 0;
+		}
+		usleep(NBD_READY_POLL_MS*1000);
+	}
+	return -1;
+}
+
 int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	int omode,lmode;
 	int err;
@@ -787,14 +1155,38 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 }
 
 	errmsg[0] = 0;
+	nbdcp->lockfd = -1;
 
 	if (nbdcp->nbddevice==NULL) {
-		nbdcp->nbddevice = find_free_nbddevice();
-	}
-
-	if (nbdcp->nbddevice==NULL) {
-		nbd_start_err_msg("%s","can't find free NBD device");
-		goto err1;
+		char ffmsg[NBD_ERR_SIZE];
+		ffmsg[0] = 0;
+		nbdcp->nbddevice = find_free_nbddevice(&(nbdcp->lockfd),ffmsg,NBD_ERR_SIZE);
+		if (nbdcp->nbddevice==NULL) {
+			if (ffmsg[0]) {
+				nbd_start_err_msg("%s",ffmsg);
+			} else {
+				nbd_start_err_msg("%s","can't find free NBD device");
+			}
+			goto err1;
+		}
+	} else {
+		char lockname[64];
+		if (nbd_device_in_use(nbdcp->nbddevice)) {
+			nbd_start_err_msg("NBD device %s is already mapped",nbdcp->nbddevice);
+			goto err1;
+		}
+		lockname[0] = 0;
+		nbdcp->lockfd = nbd_lock_device(nbdcp->nbddevice,lockname,sizeof(lockname));
+		if (nbdcp->lockfd<0) {
+			if (errno==EWOULDBLOCK) {
+				nbd_start_err_msg("NBD device %s is used by another mfsbdev daemon",nbdcp->nbddevice);
+			} else if (lockname[0]) {
+				nbd_start_err_msg("can't reserve NBD device %s (lock file %s): %s",nbdcp->nbddevice,lockname,strerror(errno));
+			} else {
+				nbd_start_err_msg("can't reserve NBD device %s: %s",nbdcp->nbddevice,strerror(errno));
+			}
+			goto err1;
+		}
 	}
 
 	if (nbdcp->flags & FLAG_READONLY) {
@@ -816,7 +1208,7 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	if (mfs_flock(nbdcp->mfsfd,lmode|LOCK_NB)<0) {
 		if ((nbdcp->flags & FLAG_IGNORELOCK) == 0) {
 			if (errno==EROFS) {
-				nbd_start_err_msg("MFS file %s is on a read-only filesystem - only read-only devices can be used and lock ignoring must be on (options -r and -i)",nbdcp->mfsfile);
+				nbd_start_err_msg("%s","master server is in read-only mode (deputy) - only read-only devices can be used and lock ignoring must be on (options -r and -i)");
 			} else {
 				nbd_start_err_msg("MFS file %s is locked (likely mapped elsewhere)",nbdcp->mfsfile);
 			}
@@ -825,11 +1217,12 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	}
 
 	// mfs locked
+	if (mfs_fstat(nbdcp->mfsfd,&stbuf)<0) {
+		nbd_start_err_msg("can't stat MFS file '%s': %s",nbdcp->mfsfile,strerror(errno));
+		goto err3;
+	}
+	nbdcp->inode = stbuf.st_ino;
 	if (nbdcp->fsize==0) {
-		if (mfs_fstat(nbdcp->mfsfd,&stbuf)<0) {
-			nbd_start_err_msg("can't stat MFS file '%s': %s",nbdcp->mfsfile,strerror(errno));
-			goto err3;
-		}
 		nbdcp->fsize = stbuf.st_size;
 	}
 
@@ -850,12 +1243,24 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 		goto err4;
 	}
 
+	nbdcp->inflight = 0;
+	zassert(pthread_mutex_init(&(nbdcp->inflight_lock),NULL));
+	zassert(pthread_cond_init(&(nbdcp->inflight_cond),NULL));
+	zassert(pthread_mutex_init(&(nbdcp->nbdfd_lock),NULL));
+
 	nbdcp->active = 1;
 
 	err = lwt_minthread_create(&(nbdcp->ctrl_thread),0,nbd_controller_thread,nbdcp);
 	if (err<0) {
 		nbd_start_err_msg("can't create controller thread: %s",strerror(errno));
 		goto err5;
+	}
+
+	// don't report success before the kernel actually sees the device as connected -
+	// otherwise a following 'map' (or another nbd user) could still see it as free,
+	// and partition reread could happen before NBD_DO_IT
+	if (nbd_wait_ready(nbdcp)<0) {
+		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: device not ready after %u ms (continuing anyway)",nbdcp->nbddevice,(unsigned)NBD_READY_TIMEOUT_MS);
 	}
 
 	err = mkdir(NBD_LINK_PREFIX,0777); // ignore status
@@ -867,6 +1272,9 @@ int nbd_start(nbdcommon *nbdcp,char errmsg[NBD_ERR_SIZE]) {
 	return 0;
 
 err5:
+	zassert(pthread_mutex_destroy(&(nbdcp->nbdfd_lock)));
+	zassert(pthread_cond_destroy(&(nbdcp->inflight_cond)));
+	zassert(pthread_mutex_destroy(&(nbdcp->inflight_lock)));
 	squeue_delete(nbdcp->aqueue);
 err4:
 	ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
@@ -879,22 +1287,31 @@ err3:
 err2:
 	mfs_close(nbdcp->mfsfd);
 err1:
+	if (nbdcp->lockfd>=0) {
+		close(nbdcp->lockfd);
+		nbdcp->lockfd = -1;
+	}
 	return -1;
 }
 
 void nbd_stop(nbdcommon *nbdcp) {
 	int err;
 
+	// controller thread may be just closing/reopening nbdfd (reconnect) - never ioctl a stale
+	// descriptor (its number could already belong to another mapping)
+	zassert(pthread_mutex_lock(&(nbdcp->nbdfd_lock)));
 	nbdcp->active = 0;
-
-	err = ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
-	if (err<0) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_CLEAR_QUE) failed: %s",nbdcp->nbddevice,strerror(errno));
+	if (nbdcp->nbdfd>=0) {
+		err = ioctl(nbdcp->nbdfd, NBD_CLEAR_QUE);
+		if (err<0) {
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_CLEAR_QUE) failed: %s",nbdcp->nbddevice,strerror(errno));
+		}
+		err = ioctl(nbdcp->nbdfd, NBD_DISCONNECT);
+		if (err<0) {
+			mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_DISCONNECT) failed: %s",nbdcp->nbddevice,strerror(errno));
+		}
 	}
-	err = ioctl(nbdcp->nbdfd, NBD_DISCONNECT);
-	if (err<0) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"%s: ioctl (NBD_DISCONNECT) failed: %s",nbdcp->nbddevice,strerror(errno));
-	}
+	zassert(pthread_mutex_unlock(&(nbdcp->nbdfd_lock)));
 
 //	err = ioctl(nbdcp->nbdfd, NBD_CLEAR_SOCK);
 //	if (err<0) {
@@ -902,6 +1319,18 @@ void nbd_stop(nbdcommon *nbdcp) {
 //	}
 
 	pthread_join(nbdcp->ctrl_thread,NULL);
+
+	// ctrl_thread has exited, which means it already joined receive_thread/send_thread
+	// and drained the shared worker pool (nbd_wait_inflight) for its last connection.
+	// Repeat the wait here so that freeing the answer queue / mfs fd / nbdcp can never
+	// race a still-running worker - a late worker would otherwise squeue_put()/mfs_pread()
+	// on freed or reused resources (use-after-free, I/O to a wrong fd, or a stale reply
+	// injected into a freshly mapped device's queue, which hangs its nbd device in the kernel).
+	nbd_wait_inflight(nbdcp);
+
+	zassert(pthread_cond_destroy(&(nbdcp->inflight_cond)));
+	zassert(pthread_mutex_destroy(&(nbdcp->inflight_lock)));
+	zassert(pthread_mutex_destroy(&(nbdcp->nbdfd_lock)));
 
 	squeue_delete(nbdcp->aqueue);
 
@@ -911,6 +1340,13 @@ void nbd_stop(nbdcommon *nbdcp) {
 	err = unlink(nbdcp->linkname);
 	if (err<0) {
 		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"can't remove nbd device symlink %s->%s: %s",nbdcp->linkname,nbdcp->nbddevice,strerror(errno));
+	}
+
+	// release the device reservation only now - the controller thread is gone and the device
+	// is disconnected, so another daemon can safely take it
+	if (nbdcp->lockfd>=0) {
+		close(nbdcp->lockfd);
+		nbdcp->lockfd = -1;
 	}
 }
 
@@ -972,7 +1408,7 @@ static uint8_t nbd_auto_maps(const char *cfgfname) {
 		ptr = lbuff;
 
 		size = 0;
-		bsize = 0;
+		bsize = 4096;
 		flags = 0;
 
 		// mfs file name
@@ -1085,7 +1521,7 @@ static uint8_t nbd_auto_maps(const char *cfgfname) {
 		bdl->nbdcp->fsize = size;
 		bdl->nbdcp->bsize = bsize;
 		bdl->nbdcp->flags = flags;
-		bdl->nbdcp->linkname = linkname_generate(bdl->nbdcp->linkname,mcfg.masterhost,mcfg.masterport,bdl->nbdcp->mfsfile);
+		bdl->nbdcp->linkname = linkname_generate(bdl->nbdcp->linkname,mcfg->masterhost,mcfg->masterport,bdl->nbdcp->mfsfile);
 		if (nbd_linktest(bdl->nbdcp)<0) {
 			fprintf(stderr,"link exists\n");
 			nbd_free(bdl->nbdcp);
@@ -1207,7 +1643,7 @@ void nbd_handle_add_device(int sock,const uint8_t *buff,uint32_t leng) {
 		bdl->nbdcp->fsize = size;
 		bdl->nbdcp->bsize = bsize;
 		bdl->nbdcp->flags = flags;
-		bdl->nbdcp->linkname = linkname_generate(bdl->nbdcp->linkname,mcfg.masterhost,mcfg.masterport,bdl->nbdcp->mfsfile);
+		bdl->nbdcp->linkname = linkname_generate(bdl->nbdcp->linkname,mcfg->masterhost,mcfg->masterport,bdl->nbdcp->mfsfile);
 		if (nbd_linktest(bdl->nbdcp)<0) {
 			msglen = snprintf((char*)(ans+10),NBD_ERR_SIZE,"link exists");
 			status = MFSNBD_ERROR;
@@ -1341,7 +1777,7 @@ void nbd_handle_list_devices(int sock,const uint8_t *buff,uint32_t leng) {
 		if (nleng>255) {
 			nleng = 255;
 		}
-		dsize += pleng + dleng + nleng + 20;
+		dsize += pleng + dleng + nleng + 20 + 8; // + 8 = inode (sent after all records)
 		dcnt++;
 	}
 	ans = malloc(8+dsize);
@@ -1375,6 +1811,10 @@ void nbd_handle_list_devices(int sock,const uint8_t *buff,uint32_t leng) {
 		put64bit(&wptr,bdl->nbdcp->fsize);
 		put32bit(&wptr,bdl->nbdcp->bsize);
 		put32bit(&wptr,bdl->nbdcp->flags);
+	}
+	// inodes go after all records, so older clients (which stop after 'dcnt' records) ignore them
+	for (bdl=bdhead ; bdl!=NULL ; bdl=bdl->next) {
+		put64bit(&wptr,bdl->nbdcp->inode);
 	}
 	unixtowrite(sock,ans,8+dsize,1000,1000);
 	free(ans);
@@ -1441,7 +1881,12 @@ void nbd_handle_resize_device(int sock,const uint8_t *buff,uint32_t leng) {
 				}
 			}
 			if (size>0) {
-				if (ioctl(bdl->nbdcp->nbdfd, NBD_SET_SIZE_BLOCKS, size / bdl->nbdcp->bsize)<0) {
+				// hold nbdfd_lock - controller thread may be closing/reopening nbdfd (reconnect);
+				// this also keeps fsize consistent with a concurrent nbd_open_device()
+				zassert(pthread_mutex_lock(&(bdl->nbdcp->nbdfd_lock)));
+				if (bdl->nbdcp->nbdfd<0) {
+					msglen = snprintf((char*)(ans+10),NBD_ERR_SIZE,"block device (%s) is reconnecting - try again later",bdl->nbdcp->nbddevice);
+				} else if (ioctl(bdl->nbdcp->nbdfd, NBD_SET_SIZE_BLOCKS, size / bdl->nbdcp->bsize)<0) {
 					msglen = snprintf((char*)(ans+10),NBD_ERR_SIZE,"error setting block device number of blocks (%s): %s",bdl->nbdcp->nbddevice,strerror(errno));
 				} else {
 #ifdef IOCTL_INTOP
@@ -1459,6 +1904,7 @@ void nbd_handle_resize_device(int sock,const uint8_t *buff,uint32_t leng) {
 						}
 					}
 				}
+				zassert(pthread_mutex_unlock(&(bdl->nbdcp->nbdfd_lock)));
 			}
 			found = 1;
 		}
@@ -1587,59 +2033,59 @@ char* password_read(const char *filename) {
 
 int parse_option(const char *oname,const char *ovalue) {
 	if (strcmp(oname,"mfsmaster")==0) {
-		if (mcfg.masterport!=NULL) {
-			free(mcfg.masterhost);
+		if (mcfg->masterport!=NULL) {
+			free(mcfg->masterhost);
 		}
-		mcfg.masterhost = strdup(ovalue);
+		mcfg->masterhost = strdup(ovalue);
 	} else if (strcmp(oname,"mfsport")==0) {
-		if (mcfg.masterport!=NULL) {
-			free(mcfg.masterport);
+		if (mcfg->masterport!=NULL) {
+			free(mcfg->masterport);
 		}
-		mcfg.masterport = strdup(ovalue);
+		mcfg->masterport = strdup(ovalue);
 	} else if (strcmp(oname,"mfsbind")==0) {
-		if (mcfg.masterbind!=NULL) {
-			free(mcfg.masterbind);
+		if (mcfg->masterbind!=NULL) {
+			free(mcfg->masterbind);
 		}
-		mcfg.masterbind = strdup(ovalue);
+		mcfg->masterbind = strdup(ovalue);
 	} else if (strcmp(oname,"mfspassword")==0) {
-		if (mcfg.masterpassword!=NULL) {
-			free(mcfg.masterpassword);
+		if (mcfg->masterpassword!=NULL) {
+			free(mcfg->masterpassword);
 		}
-		mcfg.masterpassword = strdup(ovalue);
+		mcfg->masterpassword = strdup(ovalue);
 	} else if (strcmp(oname,"mfssubfolder")==0) {
-		if (mcfg.masterpath!=NULL) {
-			free(mcfg.masterpath);
+		if (mcfg->masterpath!=NULL) {
+			free(mcfg->masterpath);
 		}
-		mcfg.masterpath = strdup(ovalue);
+		mcfg->masterpath = strdup(ovalue);
 	} else if (strcmp(oname,"mfsioretries")==0) {
-		mcfg.io_try_cnt = strtoul(ovalue,NULL,0);
+		mcfg->io_try_cnt = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfstimeout")==0) {
-		mcfg.io_timeout = strtoul(ovalue,NULL,0);
+		mcfg->io_timeout = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfslogretry")==0) {
-		mcfg.min_log_entry = strtoul(ovalue,NULL,0);
+		mcfg->min_log_entry = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfswritecachesize")==0) {
-		mcfg.write_cache_mb = strtoul(ovalue,NULL,0);
+		mcfg->write_cache_mb = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfsreadaheadsize")==0) {
-		mcfg.read_cache_mb = strtoul(ovalue,NULL,0);
+		mcfg->read_cache_mb = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfsreadaheadleng")==0) {
-		mcfg.readahead_leng = strtoul(ovalue,NULL,0);
+		mcfg->readahead_leng = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfsreadaheadtrigger")==0) {
-		mcfg.readahead_trigger = strtoul(ovalue,NULL,0);
+		mcfg->readahead_trigger = strtoul(ovalue,NULL,0);
 	} else if (strcmp(oname,"mfserroronlostchunk")==0) {
 		if (*ovalue) {
 			printf("value %s not used in option mfserroronlostchunk\n",ovalue);
 		}
-		mcfg.error_on_lost_chunk = 1;
+		mcfg->error_on_lost_chunk = 1;
 	} else if (strcmp(oname,"mfserroronnospace")==0) {
 		if (*ovalue) {
 			printf("value %s not used in option mfserroronnospace\n",ovalue);
 		}
-		mcfg.error_on_no_space = 1;
+		mcfg->error_on_no_space = 1;
 	} else if (strcmp(oname,"mfspreflabels")==0) {
-		if (mcfg.preferedlabels!=NULL) {
-			free(mcfg.preferedlabels);
+		if (mcfg->preferedlabels!=NULL) {
+			free(mcfg->preferedlabels);
 		}
-		mcfg.preferedlabels = strdup(ovalue);
+		mcfg->preferedlabels = strdup(ovalue);
 	} else if (strcmp(oname,"mfsnbdtimeout")==0) {
 		NbdTimeout = strtoul(ovalue,NULL,0);
 	} else {
@@ -1713,9 +2159,9 @@ void usage(const char *appname) {
 	fprintf(stderr,"\tstart daemon:   %s start [ -H masterhost ] [ -P masterport ] [ -B masterbind ] [ -S masterpath ] [ -p masterpassword | -x passwordfile ] [ -l link_socket_name ] [ -i init_mappings_file ] [ -o options ]\n",appname);
 	fprintf(stderr,"\tstop daemon:    %s stop [ -l link_socket_name ]\n",appname);
 	fprintf(stderr,"\tadd mapping:    %s map [ -l link_socket_name ] -f mfsfile [ -d /dev/nbdX ] [ -n linkname ] [ -s bdevsize ] [ -b blocksize | -5 | -1 | -2 | -4 ] [-r] [-i]\n",appname);
-	fprintf(stderr,"\tdelete mapping: %s unmap [ -l link_socket_name ] [ -f mfsfile ] [ -d /dev/nbdX ] [ -n linkname ]\n",appname);
+	fprintf(stderr,"\tdelete mapping: %s unmap [ -l link_socket_name ] ( -f mfsfile | -d /dev/nbdX | -n linkname )\n",appname);
+	fprintf(stderr,"\tchange size:    %s resize [ -l link_socket_name ] ( -f mfsfile | -d /dev/nbdX | -n linkname ) [ -s bdevsize ]\n",appname);
 	fprintf(stderr,"\tlist mappings:  %s list [ -l link_socket_name ] [ -t m|u|i ]\n",appname);
-	fprintf(stderr,"\tchange size:    %s resize [ -l link_socket_name ] ( -f mfsfile | -d /dev/nbdX ) [ -s bdevsize ]\n",appname);
 	fprintf(stderr,"\noptions:\n");
 	fprintf(stderr,"\tmfswritecachesize=N      define size of write cache in MiB (default: 128)\n");
 	fprintf(stderr,"\tmfsreadaheadsize=N       define size of all read ahead buffers in MiB (default: 128)\n");
@@ -1740,6 +2186,7 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	char *passfile;
 	char *lsockname;
 	char *initfname;
+	char *freedev;
 	int fg,ch;
 	int lsock;
 
@@ -1752,7 +2199,11 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	argc--;
 	argv++;
 
-	mfs_set_defaults(&mcfg);
+	mcfg = mfs_make_cfg();
+	// don't cache path lookups: mfsbdev uses paths only to open a file when mapping it, and with
+	// the default 1s cache a file replaced at the same path (rm+create, 'mfsmakesnapshot -o' - e.g.
+	// VM rollback) and mapped again within that second would map the OLD (possibly deleted) inode
+	mcfg->lcache_retention = 0.0;
 	passfile = NULL;
 	lsockname = NULL;
 	initfname = NULL;
@@ -1762,34 +2213,34 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	while ((ch = getopt(argc, argv, "H:P:B:S:p:x:l:i:o:Fh?")) != -1) {
 		switch (ch) {
 			case 'H':
-				if (mcfg.masterhost!=NULL) {
-					free(mcfg.masterhost);
+				if (mcfg->masterhost!=NULL) {
+					free(mcfg->masterhost);
 				}
-				mcfg.masterhost = strdup(optarg);
+				mcfg->masterhost = strdup(optarg);
 				break;
 			case 'P':
-				if (mcfg.masterport!=NULL) {
-					free(mcfg.masterport);
+				if (mcfg->masterport!=NULL) {
+					free(mcfg->masterport);
 				}
-				mcfg.masterport = strdup(optarg);
+				mcfg->masterport = strdup(optarg);
 				break;
 			case 'B':
-				if (mcfg.masterbind!=NULL) {
-					free(mcfg.masterbind);
+				if (mcfg->masterbind!=NULL) {
+					free(mcfg->masterbind);
 				}
-				mcfg.masterbind = strdup(optarg);
+				mcfg->masterbind = strdup(optarg);
 				break;
 			case 'S':
-				if (mcfg.masterpath!=NULL) {
-					free(mcfg.masterpath);
+				if (mcfg->masterpath!=NULL) {
+					free(mcfg->masterpath);
 				}
-				mcfg.masterpath = strdup(optarg);
+				mcfg->masterpath = strdup(optarg);
 				break;
 			case 'p':
-				if (mcfg.masterpassword!=NULL) {
-					free(mcfg.masterpassword);
+				if (mcfg->masterpassword!=NULL) {
+					free(mcfg->masterpassword);
 				}
-				mcfg.masterpassword = strdup(optarg);
+				mcfg->masterpassword = strdup(optarg);
 				break;
 			case 'x':
 				if (passfile!=NULL) {
@@ -1812,6 +2263,7 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 			case 'o':
 				if (parse_options(optarg)<0) {
 					usage(appname);
+					mfs_free_cfg(mcfg);
 					return 1;
 				}
 				break;
@@ -1821,11 +2273,13 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 			case 'h':
 			default:
 				usage(appname);
+				mfs_free_cfg(mcfg);
 				return 0;
 		}
 	}
 
-	if (find_free_nbddevice()==NULL) {
+	freedev = find_free_nbddevice(NULL,NULL,0);
+	if (freedev==NULL) {
 		if (errno==ENOENT) {
 			fprintf(stderr,"no /dev/nbdX devices present - likely nbd kernel module should be loaded (try: modprobe nbd)\n");
 		} else if (errno==EACCES) {
@@ -1833,57 +2287,61 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 		} else {
 			fprintf(stderr,"can't find free NBD device\n");
 		}
+		mfs_free_cfg(mcfg);
 		return 1;
 	}
+	free(freedev);
 
 	if (passfile!=NULL) {
-		if (mcfg.masterpassword!=NULL) {
+		if (mcfg->masterpassword!=NULL) {
 			fprintf(stderr,"options '-p' and '-x' are mutually exclusive\n");
+			mfs_free_cfg(mcfg);
 			return 1;
 		}
-		mcfg.masterpassword = password_read(passfile);
-		if (mcfg.masterpassword==NULL) {
+		mcfg->masterpassword = password_read(passfile);
+		if (mcfg->masterpassword==NULL) {
+			mfs_free_cfg(mcfg);
 			return 1;
 		}
 	}
 
-	if (mcfg.write_cache_mb<16) {
-		fprintf(stderr,"write cache size too low (%u MiB) - increased to 16 MiB\n",mcfg.write_cache_mb);
-		mcfg.write_cache_mb=16;
+	if (mcfg->write_cache_mb<16) {
+		fprintf(stderr,"write cache size too low (%u MiB) - increased to 16 MiB\n",mcfg->write_cache_mb);
+		mcfg->write_cache_mb=16;
 	}
-	if (mcfg.write_cache_mb>2048) {
-		fprintf(stderr,"write cache size too big (%u MiB) - decresed to 2048 MiB\n",mcfg.write_cache_mb);
-		mcfg.write_cache_mb=2048;
+	if (mcfg->write_cache_mb>2048) {
+		fprintf(stderr,"write cache size too big (%u MiB) - decresed to 2048 MiB\n",mcfg->write_cache_mb);
+		mcfg->write_cache_mb=2048;
 	}
-	if (mcfg.read_cache_mb<16) {
-		fprintf(stderr,"read ahead size too low (%u MiB) - increased to 16 MiB\n",mcfg.read_cache_mb);
-		mcfg.read_cache_mb=16;
+	if (mcfg->read_cache_mb<16) {
+		fprintf(stderr,"read ahead size too low (%u MiB) - increased to 16 MiB\n",mcfg->read_cache_mb);
+		mcfg->read_cache_mb=16;
 	}
-	if (mcfg.read_cache_mb>2048) {
-		fprintf(stderr,"read ahead size too big (%u MiB) - decresed to 2048 MiB\n",mcfg.read_cache_mb);
-		mcfg.read_cache_mb=2048;
+	if (mcfg->read_cache_mb>2048) {
+		fprintf(stderr,"read ahead size too big (%u MiB) - decresed to 2048 MiB\n",mcfg->read_cache_mb);
+		mcfg->read_cache_mb=2048;
 	}
-	if (mcfg.readahead_leng<0x20000) {
-		fprintf(stderr,"read ahead length too low (%u B) - increased to 128 KiB\n",mcfg.readahead_leng);
-		mcfg.readahead_leng=0x20000;
+	if (mcfg->readahead_leng<0x20000) {
+		fprintf(stderr,"read ahead length too low (%u B) - increased to 128 KiB\n",mcfg->readahead_leng);
+		mcfg->readahead_leng=0x20000;
 	}
-	if (mcfg.readahead_leng>0x200000) {
-		fprintf(stderr,"read ahead length too big (%u B) - decresed to 2 MiB\n",mcfg.readahead_leng);
-		mcfg.readahead_leng=0x200000;
+	if (mcfg->readahead_leng>0x200000) {
+		fprintf(stderr,"read ahead length too big (%u B) - decresed to 2 MiB\n",mcfg->readahead_leng);
+		mcfg->readahead_leng=0x200000;
 	}
 
 	processname_init(argc_back,argv_back); // prepare everything for 'processname_set'
 
-	if (mcfg.logident!=NULL) {
-		free(mcfg.logident);
+	if (mcfg->logident!=NULL) {
+		free(mcfg->logident);
 	}
-	mcfg.logident = strdup("mfsblockdev");
-	mcfg.logdaemon = 1;
+	mcfg->logident = strdup("mfsblockdev");
+	mcfg->logdaemon = 1;
 
-	if (mcfg.mountpoint!=NULL) {
-		free(mcfg.mountpoint);
+	if (mcfg->mountpoint!=NULL) {
+		free(mcfg->mountpoint);
 	}
-	mcfg.mountpoint = strdup("[NBD]");
+	mcfg->mountpoint = strdup("[NBD]");
 
 	if (lsockname==NULL) {
 		lsockname = strdup(NBD_LINK_PREFIX "nbdsock");
@@ -1891,7 +2349,7 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	}
 
 	lsock = unixsocket();
-	if (unixlisten(lsock,lsockname,5)<0) {
+	if (unixlisten(lsock,lsockname,NBD_LISTEN_BACKLOG)<0) {
 		if (errno==EADDRINUSE) {
 			int csock;
 			csock = unixsocket();
@@ -1903,17 +2361,19 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 				unixclose(csock);
 			}
 		}
-		if (unixlisten(lsock,lsockname,5)<0) {
+		if (unixlisten(lsock,lsockname,NBD_LISTEN_BACKLOG)<0) {
 			fprintf(stderr,"error creating unix socket '%s': %s\n",lsockname,strerror(errno));
 			free(lsockname);
+			mfs_free_cfg(mcfg);
 			return 1;
 		}
 	}
 
-	if (mfs_init(&mcfg,1)<0) {
+	if (mfs_init(mcfg,1)<0) {
 		fprintf(stderr,"can't connect to master\n");
 		unixclose(lsock);
 		unlink(lsockname);
+		mfs_free_cfg(mcfg);
 		return 1;
 	}
 
@@ -1924,11 +2384,12 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 		set_signals();
 	}
 
-	if (mfs_init(&mcfg,2)<0) {
+	if (mfs_init(mcfg,2)<0) {
 		mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"can't initialize MFS");
 		unixclose(lsock);
 		unlink(lsockname);
 		free(lsockname);
+		mfs_free_cfg(mcfg);
 		return 1;
 	}
 
@@ -1943,6 +2404,7 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	if (fg==0) {
 		int f;
 		f = open("/dev/null", O_RDWR, 0);
+		massert(f>=0,"cannot open /dev/null");
 		if (dup2(f,STDERR_FILENO)<0) {
 			mfs_log(MFSLOG_SYSLOG,MFSLOG_ERR,"dup2 error: %s",strerror(errno));
 			term = 1;
@@ -1987,6 +2449,8 @@ int nbd_start_daemon(const char *appname,int argc,char *argv[]) {
 	mfs_log(MFSLOG_SYSLOG,MFSLOG_INFO,"socket file '%s' removed",lsockname);
 	free(lsockname);
 
+	mfs_free_cfg(mcfg);
+
 	return 0;
 }
 
@@ -2021,7 +2485,8 @@ int nbd_stop_daemon(const char *appname,int argc,char *argv[]) {
 			case 'h':
 			default:
 				usage(appname);
-				return 0;
+				res = 0;
+				goto err;
 		}
 	}
 
@@ -2191,7 +2656,8 @@ int nbd_add_mapping(const char *appname,int argc,char *argv[]) {
 			case 'h':
 			default:
 				usage(appname);
-				return 0;
+				res = 0;
+				goto err;
 		}
 	}
 
@@ -2390,12 +2856,17 @@ int nbd_remove_mapping(const char *appname,int argc,char *argv[]) {
 			case 'h':
 			default:
 				usage(appname);
-				return 0;
+				res = 0;
+				goto err;
 		}
 	}
 
 	if (filename==NULL && device==NULL && linkname==NULL) {
 		fprintf(stderr,"device not specified\n");
+		goto err;
+	}
+	if ((filename!=NULL && device!=NULL) || (filename!=NULL && linkname!=NULL) || (device!=NULL && linkname!=NULL)) {
+		fprintf(stderr,"options '-f', '-d' and '-n' are mutually exclusive\n");
 		goto err;
 	}
 	if (lsockname==NULL) {
@@ -2597,12 +3068,17 @@ int nbd_resize_bdev(const char *appname,int argc,char *argv[]) {
 			case 'h':
 			default:
 				usage(appname);
-				return 0;
+				res = 0;
+				goto err;
 		}
 	}
 
 	if (filename==NULL && device==NULL && linkname==NULL) {
 		fprintf(stderr,"device not specified\n");
+		goto err;
+	}
+	if ((filename!=NULL && device!=NULL) || (filename!=NULL && linkname!=NULL) || (device!=NULL && linkname!=NULL)) {
+		fprintf(stderr,"options '-f', '-d' and '-n' are mutually exclusive\n");
 		goto err;
 	}
 	if (lsockname==NULL) {
@@ -2747,8 +3223,8 @@ err:
 int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 	uint8_t cbuff[8],*buff;
 	uint8_t *wptr;
-	const uint8_t *rptr;
-	uint8_t dcnt;
+	const uint8_t *rptr,*iptr;
+	uint8_t dcnt,icnt;
 	uint16_t pleng;
 	uint8_t dleng,nleng;
 	uint16_t maxpleng;
@@ -2794,13 +3270,14 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 				} else {
 					fprintf(stderr,"unknown display mode: %s\n",optarg);
 					usage(appname);
-					return 0;
+					goto err;
 				}
 				break;
 			case 'h':
 			default:
 				usage(appname);
-				return 0;
+				res = 0;
+				goto err;
 		}
 	}
 
@@ -2848,6 +3325,26 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 
 	unixclose(csock);
 	csock = -1;
+
+	// inodes (if sent) follow all device records - older daemons don't send them
+	iptr = NULL;
+	if (leng>0) {
+		rptr = buff;
+		dcnt = get8bit(&rptr);
+		icnt = dcnt;
+		while (dcnt>0 && (uint32_t)(rptr-buff)+3<=leng) {
+			pleng = get16bit(&rptr);
+			rptr += pleng;
+			dleng = get8bit(&rptr);
+			rptr += dleng;
+			nleng = get8bit(&rptr);
+			rptr += nleng + 16; // skip size, blocksize and flags
+			dcnt--;
+		}
+		if (dcnt==0 && (uint32_t)(rptr-buff) + icnt*8U == leng) {
+			iptr = rptr;
+		}
+	}
 
 	maxpleng = 0;
 	maxdleng = 0;
@@ -2940,10 +3437,10 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 				if (path!=NULL) {
 					printf(" -f '%s'",path);
 				}
-				if (device!=NULL) {
+				if ((displaymode==1 || path==NULL) && device!=NULL) {
 					printf(" -d '%s'",device);
 				}
-				if (linkname!=NULL) {
+				if ((displaymode==1 || (path==NULL && device==NULL)) && linkname!=NULL) {
 					printf(" -n '%s'",linkname);
 				}
 				if (displaymode==1) {
@@ -2959,7 +3456,11 @@ int nbd_list_mappings(const char *appname,int argc,char *argv[]) {
 				printf("\n");
 			}
 		} else {
-			printf("file: %s ; device: %s ; link: %s ; size: %"PRIu64" (%.3lfGiB) ; blocksize: %"PRIu32" ; rwmode: %s ; ignore_locks:%s\n",(path==NULL)?"":path,(device==NULL)?"":device,(linkname==NULL)?"":linkname,size,size/(1024.0*1024.0*1024.0),bsize,(flags & FLAG_READONLY)?"ro":"rw",(flags & FLAG_IGNORELOCK)?"yes":"no");
+			printf("file: %s ; device: %s ; link: %s ; size: %"PRIu64" (%.3lfGiB) ; blocksize: %"PRIu32" ; rwmode: %s ; ignore_locks:%s",(path==NULL)?"":path,(device==NULL)?"":device,(linkname==NULL)?"":linkname,size,size/(1024.0*1024.0*1024.0),bsize,(flags & FLAG_READONLY)?"ro":"rw",(flags & FLAG_IGNORELOCK)?"yes":"no");
+			if (iptr!=NULL) {
+				printf(" ; inode: %"PRIu64,get64bit(&iptr));
+			}
+			printf("\n");
 		}
 		if (path!=NULL) {
 			free(path);

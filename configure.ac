@@ -589,6 +589,9 @@ AM_CONDITIONAL([BUILD_NETDUMP], [test "$enable_mfsnetdump" != "no"])
 
 if test "$bdev" != "no" -a "enable_mfsbdev" != "no"; then
 	AC_CHECK_HEADERS([linux/nbd.h linux/fs.h],,[bdev=no])
+	if test "$bdev" != "no"; then
+		AC_CHECK_DECLS([NBD_CMD_FLUSH, NBD_CMD_TRIM],,,[[#include <linux/nbd.h>]])
+	fi
 fi
 
 AM_CONDITIONAL([WITH_BDEV], [test "$bdev" != "no" -a "$enable_mfsbdev" != "no"])

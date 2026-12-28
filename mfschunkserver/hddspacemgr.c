@@ -8633,54 +8633,70 @@ int hdd_parseline(char *hddcfgline) {
 		close(mfd);
 	}
 	free(metaidfname);
-	lockfname = (char*)malloc(l+6);
-	passert(lockfname);
-	memcpy(lockfname,pptr,l);
-	memcpy(lockfname+l,".lock",6);
-	lfd = open(lockfname,O_RDWR|O_CREAT|O_TRUNC,0640);
-	if (lfd<0 && errno==EROFS && mfr!=MFR_NO) {
-		lfd = open(lockfname,O_RDONLY); // prevents umounting
-		free(lockfname);
-		mfr = MFR_READONLY;
-	} else {
-		if (lfd<0) {
-			mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: can't create lock file '%s'",lockfname);
+	if (lockneeded) {
+		lockfname = (char*)malloc(l+6);
+		passert(lockfname);
+		memcpy(lockfname,pptr,l);
+		memcpy(lockfname+l,".lock",6);
+		lfd = open(lockfname,O_RDWR|O_CREAT|O_TRUNC,0640);
+		if (lfd<0 && errno==EROFS && mfr!=MFR_NO) {
+			lfd = open(lockfname,O_RDONLY); // prevents umounting
 			free(lockfname);
-			return -1;
-		}
-		if (lockneeded && lockf(lfd,F_TLOCK,0)<0) {
-			if (LOCK_ERRNO_ERROR) {
-				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: lockf '%s' error",lockfname);
-			} else {
-				mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: data folder '%s' already locked (used by another process)",pptr);
+			mfr = MFR_READONLY;
+		} else {
+			if (lfd<0) {
+				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: can't create lock file '%s'",lockfname);
+				free(lockfname);
+				return -1;
+			}
+			if (lockf(lfd,F_TLOCK,0)<0) {
+				if (LOCK_ERRNO_ERROR) {
+					mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: lockf '%s' error",lockfname);
+				} else {
+					mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: data folder '%s' already locked (used by another process)",pptr);
+				}
+				free(lockfname);
+				close(lfd);
+				return -1;
+			}
+			if (fstat(lfd,&sb)<0) {
+				mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: fstat '%s' error",lockfname);
+				free(lockfname);
+				close(lfd);
+				return -1;
 			}
 			free(lockfname);
-			close(lfd);
-			return -1;
-		}
-		if (fstat(lfd,&sb)<0) {
-			mfs_log(MFSLOG_ERRNO_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: fstat '%s' error",lockfname);
-			free(lockfname);
-			close(lfd);
-			return -1;
-		}
-		free(lockfname);
-		if (lockneeded) {
 			zassert(pthread_mutex_lock(&folderlock));
 			for (f=folderhead ; f ; f=f->next) {
 				if (f->devid==sb.st_dev) {
 					if (f->lockinode==sb.st_ino) {
-						mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: data folders '%s' and '%s have the same lockfile !!!",pptr,f->path);
+						mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_ERR,"hdd space manager: data folders '%s' and '%s' have the same lockfile !!!",pptr,f->path);
 						zassert(pthread_mutex_unlock(&folderlock));
 						close(lfd);
 						return -1;
 					} else {
-						mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"hdd space manager: data folders '%s' and '%s' are on the same physical device (could lead to unexpected behaviours)",pptr,f->path);
+						mfs_log(MFSLOG_SYSLOG_STDERR,MFSLOG_WARNING,"hdd space manager: data folders '%s' and '%s' are on the same volume (could lead to unexpected behaviours)",pptr,f->path);
 					}
 				}
 			}
 			zassert(pthread_mutex_unlock(&folderlock));
 		}
+	} else { // we already use this disk - just check if not switched to read-only
+		lockfname = (char*)malloc(l+10);
+		passert(lockfname);
+		memcpy(lockfname,pptr,l);
+		memcpy(lockfname+l,".rofstest",10);
+		lfd = open(lockfname,O_RDWR|O_CREAT|O_TRUNC,0640);
+		if (lfd<0 && errno==EROFS && mfr!=MFR_NO) {
+			mfr = MFR_READONLY;
+		} else {
+			if (lfd>=0) {
+				close(lfd);
+			}
+			lfd = -1;
+			unlink(lockfname);
+		}
+		free(lockfname);
 	}
 	if (mainmetaid>0) { // metaid already verified with master? - create file '.metaid'
 		metaidfname = (char*)malloc(l+8);
@@ -8762,12 +8778,10 @@ int hdd_parseline(char *hddcfgline) {
 			f->ignoresize = is;
 			cl->f = f;
 			zassert(pthread_mutex_unlock(&folderlock));
-			if (lfd>=0) {
-				close(lfd);
-			}
 			return 1;
 		}
 	}
+	massert(lockneeded,"about to create new folder entry without lockfile");
 	f = (folder*)malloc(sizeof(folder));
 	passert(f);
 	f->markforremoval = mfr;

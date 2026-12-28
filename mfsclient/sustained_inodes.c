@@ -155,7 +155,11 @@ void sinodes_end(void) {
 }
 
 
-#if defined(__linux__) || defined(__NetBSD__)
+#if defined(HAVE_STATX)
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/sysmacros.h>
+#elif defined(__NetBSD__) || defined(__linux__)
 #include <dirent.h>
 #elif defined(__APPLE__)
 #include <sys/types.h>
@@ -175,7 +179,18 @@ void sinodes_pid_inodes(pid_t pid) {
 	uint64_t inode;
 //	printf("pid: %d\n",ki->ki_pid);
 
-#if defined(__linux__) || defined(__NetBSD__)
+#if defined(HAVE_STATX)
+	char path[100];
+	struct statx stx;
+	snprintf(path,100,"/proc/%lld/cwd",(long long int)pid);
+	if (statx(AT_FDCWD,path,AT_STATX_DONT_SYNC,STATX_INO,&stx)>=0 && (stx.stx_mask & STATX_INO)) {
+		devid = makedev(stx.stx_dev_major,stx.stx_dev_minor);
+		inode = stx.stx_ino;
+		if (devid==mydevid) {
+			sinodes_process_inode(inode);
+		}
+	}
+#elif defined(__NetBSD__) || defined(__linux__)
 	char path[100];
 	struct stat st;
 	snprintf(path,100,"/proc/%lld/cwd",(long long int)pid);

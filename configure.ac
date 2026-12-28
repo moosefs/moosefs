@@ -248,7 +248,7 @@ AC_CHECK_FUNCS([mkstemp mktemp])
 AC_CHECK_FUNCS([strerror perror])
 
 # optional system functions
-AC_CHECK_FUNCS([dup2 mlockall getcwd setproctitle lutimes lchown lchmod])
+AC_CHECK_FUNCS([dup2 mlockall getcwd setproctitle lutimes lchown lchmod statx])
 
 # check for mmap support
 AC_CHECK_HEADERS([sys/mman.h], [AC_CHECK_FUNCS([mmap])])

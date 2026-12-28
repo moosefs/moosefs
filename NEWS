@@ -22,6 +22,7 @@ This file lists noteworthy changes in MooseFS.
   - (mfsio) added check for getgroups error (potential stack overflow when process belongs to more than 256 groups)
   - (client) fixed timeout bug in write
   - (master) fixed corner cases in rename
+  - (mount) added support for statx call in linux to check CWDs
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

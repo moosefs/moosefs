@@ -282,7 +282,9 @@ void masterconn_metachanges_log(masterconn *eptr,const uint8_t *data,uint32_t le
 	uint64_t version;
 	if (length==1 && data[0]==0x55) {
 		if (eptr->logfd!=NULL) {
-			fclose(eptr->logfd);
+			if (fclose(eptr->logfd)!=0) {
+				mfs_log(MFSLOG_ERRNO_SYSLOG,MFSLOG_WARNING,"error writing changelog file");
+			}
 			eptr->logfd=NULL;
 		}
 		if (BackLogsNumber>0) {
@@ -318,7 +320,9 @@ void masterconn_metachanges_log(masterconn *eptr,const uint8_t *data,uint32_t le
 	if (lastlogversion>0 && version!=lastlogversion+1) {
 		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING, "some changes lost: [%"PRIu64"-%"PRIu64"], download metadata again",lastlogversion,version-1);
 		if (eptr->logfd!=NULL) {
-			fclose(eptr->logfd);
+			if (fclose(eptr->logfd)!=0) {
+				mfs_log(MFSLOG_ERRNO_SYSLOG,MFSLOG_WARNING,"error writing changelog file");
+			}
 			eptr->logfd=NULL;
 		}
 		for (i=0 ; i<=BackLogsNumber ; i++) {
@@ -332,10 +336,15 @@ void masterconn_metachanges_log(masterconn *eptr,const uint8_t *data,uint32_t le
 
 	if (eptr->logfd==NULL) {
 		eptr->logfd = fopen("changelog_ml.0.mfs","a");
+		if (eptr->logfd==NULL) {
+			mfs_log(MFSLOG_ERRNO_SYSLOG,MFSLOG_WARNING,"error opening changelog file");
+		}
 	}
 
 	if (eptr->logfd) {
-		fprintf(eptr->logfd,"%"PRIu64": %s\n",version,data);
+		if (fprintf(eptr->logfd,"%"PRIu64": %s\n",version,data)<0) {
+			mfs_log(MFSLOG_ERRNO_SYSLOG,MFSLOG_WARNING,"lost MFS change %"PRIu64": %s",version,data);
+		}
 		lastlogversion = version;
 	} else {
 		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"lost MFS change %"PRIu64": %s",version,data);
@@ -345,7 +354,9 @@ void masterconn_metachanges_log(masterconn *eptr,const uint8_t *data,uint32_t le
 void masterconn_metachanges_flush(void) {
 	masterconn *eptr = masterconnsingleton;
 	if (eptr->logfd) {
-		fflush(eptr->logfd);
+		if (fflush(eptr->logfd)!=0) {
+			mfs_log(MFSLOG_ERRNO_SYSLOG,MFSLOG_WARNING,"error writing changelog file");
+		}
 	}
 }
 

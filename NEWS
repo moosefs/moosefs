@@ -15,6 +15,7 @@ This file lists noteworthy changes in MooseFS.
   - (cs) added CRC check to localsplit
   - (master) fixed fixing wrong version in case of EC4 chunks
   - (master) added upper limit for trash retention (too big values could overflow and be stored as very short retention)
+  - (metalogger) added write errors checks and logs
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

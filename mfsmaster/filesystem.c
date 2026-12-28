@@ -7957,6 +7957,9 @@ uint8_t fs_univ_settrashretention(uint32_t ts,uint32_t rootinode,uint8_t sesflag
 	if (p->type!=TYPE_DIRECTORY && p->type!=TYPE_FILE && p->type!=TYPE_TRASH && p->type!=TYPE_SUSTAINED) {
 		return MFS_ERROR_EPERM;
 	}
+	if (trashretention>235926000) {
+		return MFS_ERROR_EINVAL;
+	}
 
 	fsnodes_keep_alive_begin();
 	fsnodes_settrashretention_recursive(p,ts,uid,(trashretention+3599)/3600,smode,sinodes,ncinodes,nsinodes);

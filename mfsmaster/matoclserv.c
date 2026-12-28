@@ -1255,10 +1255,12 @@ void matoclserv_mass_resolve_paths(matoclserventry *eptr,const uint8_t *data,uin
 		i = get32bit(&data);
 		if (i>0) {
 			fs_get_paths_size(MFS_ROOT_ID,i,&psize);
-			inodetab[j] = i;
-			psizetab[j] = psize;
-			j++;
-			totalsize += 8 + psize;
+			if (psize<=MFS_PATH_MAX && (uint32_t)(totalsize + 8U + psize) > totalsize) {
+				inodetab[j] = i;
+				psizetab[j] = psize;
+				j++;
+				totalsize += 8 + psize;
+			}
 		}
 		length--;
 	}

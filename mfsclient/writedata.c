@@ -1620,11 +1620,7 @@ void write_data_init (uint32_t cachesize,uint32_t retries,uint32_t timeout,uint3
 	erroronnospace = erronnospace;
 	cacheblockcount = (cachesize/MFSBLOCKSIZE);
 	maxretries = retries;
-	if (optimeout>0) {
-		optimeout = timeout;
-	} else {
-		optimeout = 0.0;
-	}
+	optimeout = (double)timeout;
 	minlogretry = logretry;
 	if (cacheblockcount<10) {
 		cacheblockcount=10;

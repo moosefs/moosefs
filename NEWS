@@ -20,6 +20,7 @@ This file lists noteworthy changes in MooseFS.
   - (mount) fixed race condition between readdir and releasedir
   - (mount) added whitelist of commands accepted by master proxy
   - (mfsio) added check for getgroups error (potential stack overflow when process belongs to more than 256 groups)
+  - (client) fixed timeout bug in write
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

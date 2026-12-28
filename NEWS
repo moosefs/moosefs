@@ -18,6 +18,7 @@ This file lists noteworthy changes in MooseFS.
   - (metalogger) added write errors checks and logs
   - (daemons) fixed 'restore' mode when daemon is already running (running process was terminated)
   - (mount) fixed race condition between readdir and releasedir
+  - (mount) added whitelist of commands accepted by master proxy
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

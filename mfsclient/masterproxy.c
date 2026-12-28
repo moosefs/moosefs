@@ -39,6 +39,11 @@
 #define TOOLSNOPMS 5000
 #define AUXBUFFSIZE 65536
 
+#define KA_IDLE 0
+#define KA_OPERATIONAL 1
+#define KA_SENDINGNOP 2
+#define KA_CLOSEANDQUIT 255
+
 static int lsock = -1;
 static pthread_t proxythread;
 #ifndef HAVE___SYNC_OP_AND_FETCH
@@ -49,6 +54,57 @@ static uint8_t terminate;
 static uint32_t proxyhost;
 static uint16_t proxyport;
 
+uint32_t whitelistcmd[] = {
+	CLTOMA_FUSE_ARCHCTL,
+	CLTOMA_NODE_INFO,
+	CLTOMA_FUSE_CHECK,
+	CLTOMA_FUSE_GETDIRSTATS,
+	CLTOMA_FUSE_PATHS,
+	CLTOMA_FUSE_REPAIR,
+	CLTOMA_FUSE_GETEATTR,
+	CLTOMA_FUSE_SETEATTR,
+	CLTOMA_FUSE_GETATTR,
+	CLTOMA_FUSE_GETFACL,
+	CLTOMA_FUSE_SETFACL,
+	CLTOMA_PATTERN_ADD,
+	CLTOMA_PATTERN_DELETE,
+	CLTOMA_PATTERN_LIST,
+	CLTOMA_FUSE_QUOTACONTROL,
+	CLTOMA_SCLASS_CREATE,
+	CLTOMA_SCLASS_CHANGE,
+	CLTOMA_SCLASS_DELETE,
+	CLTOMA_SCLASS_DUPLICATE,
+	CLTOMA_SCLASS_RENAME,
+	CLTOMA_SCLASS_LIST,
+	CLTOMA_SCLASS_CREATE,
+	CLTOMA_SCLASS_CHANGE,
+	CLTOMA_FUSE_GETSCLASS,
+	CLTOMA_FUSE_SETSCLASS,
+	CLTOMA_FUSE_APPEND_SLICE,
+	CLTOMA_FUSE_SNAPSHOT,
+	CLTOMA_SESSION_LIST,
+	CLTOMA_SUSTAINED_LIST,
+	CLTOMA_TRASH_LIST,
+	CLTOMA_TRASH_REMOVE,
+	CLTOMA_TRASH_RECOVER,
+	CLTOMA_FUSE_PATHS,
+	CLTOMA_FUSE_GETTRASHRETENTION,
+	CLTOMA_FUSE_SETTRASHRETENTION,
+	0
+};
+
+int masterproxy_checkcmd(uint32_t cmd) {
+	int i;
+	if (cmd==ANTOAN_NOP) {
+		return 1;
+	}
+	for (i=0 ; whitelistcmd[i]!=0 ; i++) {
+		if (cmd==whitelistcmd[i]) {
+			return 1;
+		}
+	}
+	return 0;
+}
 
 void masterproxy_getlocation(uint8_t *masterinfo) {
 	const uint8_t *rptr = masterinfo+10;
@@ -83,24 +139,24 @@ static void* masterproxy_keepalive(void *args) {
 
 	for (;;) {
 		pthread_mutex_lock(&(cd->lock));
-		if (cd->sendnops==255) {
+		if (cd->sendnops==KA_CLOSEANDQUIT) {
 			pthread_mutex_unlock(&(cd->lock));
 			masterproxy_free_conn_data(cd);
 			return NULL;
 		}
-		if (cd->sendnops==0) {
+		if (cd->sendnops==KA_IDLE) {
 			pthread_mutex_unlock(&(cd->lock));
 			nopcnt=0;
 		} else {
 			nopcnt++;
 			if (nopcnt>=(TOOLSNOPMS/100)) {
-				cd->sendnops = 2;
+				cd->sendnops = KA_SENDINGNOP;
 				pthread_mutex_unlock(&(cd->lock));
 				if (tcptowrite(cd->sock,nopbuff,8,TOOLTIMEOUTPARTMS,TOOLTIMEOUTALLMS)!=8) {
 					break;
 				}
 				pthread_mutex_lock(&(cd->lock));
-				cd->sendnops = 1;
+				cd->sendnops = KA_OPERATIONAL;
 				nopcnt = 0;
 			}
 			pthread_mutex_unlock(&(cd->lock));
@@ -159,7 +215,7 @@ static void* masterproxy_server(void *args) {
 			if (tcptowrite(cd->sock,auxbuffer,9,TOOLTIMEOUTPARTMS,TOOLTIMEOUTALLMS)!=9) {
 				break;
 			}
-		} else {
+		} else if (masterproxy_checkcmd(cmd)) {
 			if (psize<4 || psize>AUXBUFFSIZE) {
 				break;
 			}
@@ -169,7 +225,7 @@ static void* masterproxy_server(void *args) {
 			}
 
 			pthread_mutex_lock(&(cd->lock));
-			cd->sendnops = 1;
+			cd->sendnops = KA_OPERATIONAL;
 			pthread_mutex_unlock(&(cd->lock));
 
 			rptr = auxbuffer;
@@ -209,12 +265,12 @@ static void* masterproxy_server(void *args) {
 
 			// stupid active wait - should be replaced by cond, but since it is highly improbable we can leave it
 			pthread_mutex_lock(&(cd->lock));
-			while (cd->sendnops==2) { // we don't want to send answer when nop packet is being sent
+			while (cd->sendnops==KA_SENDINGNOP) { // we don't want to send answer when nop packet is being sent
 				pthread_mutex_unlock(&(cd->lock));
 				portable_usleep(10000);
 				pthread_mutex_lock(&(cd->lock));
 			}
-			cd->sendnops = 0;
+			cd->sendnops = KA_IDLE;
 			pthread_mutex_unlock(&(cd->lock));
 
 			if (tcptowrite(cd->sock,auxbuffer,12,TOOLTIMEOUTPARTMS,TOOLTIMEOUTALLMS)!=12) {
@@ -223,11 +279,13 @@ static void* masterproxy_server(void *args) {
 			if (tcptowrite(cd->sock,aptr,asize,TOOLTIMEOUTPARTMS,TOOLTIMEOUTALLMS)!=(int32_t)(asize)) {
 				break;
 			}
+		} else {
+			break;
 		}
 	}
 	free(auxbuffer);
 	pthread_mutex_lock(&(cd->lock));
-	cd->sendnops = 255;
+	cd->sendnops = KA_CLOSEANDQUIT;
 	pthread_mutex_unlock(&(cd->lock));
 
 	return NULL;
@@ -257,7 +315,7 @@ static void* masterproxy_acceptor(void *args) {
 		if (sock>=0) {
 			cd = malloc(sizeof(conn_data));
 			cd->sock = sock;
-			cd->sendnops = 0;
+			cd->sendnops = KA_IDLE;
 			pthread_mutex_init(&(cd->lock),NULL);
 			// memory is freed inside pthread routine !!!
 			tcpnodelay(sock);
@@ -275,7 +333,7 @@ static void* masterproxy_acceptor(void *args) {
 				res = pthread_create(&clientthread,&thattr,masterproxy_server,cd);
 				if (res<0) {
 					pthread_mutex_lock(&(cd->lock));
-					cd->sendnops = 255;
+					cd->sendnops = KA_CLOSEANDQUIT;
 					pthread_mutex_unlock(&(cd->lock));
 				}
 			}

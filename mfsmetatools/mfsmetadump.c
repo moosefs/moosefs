@@ -96,7 +96,7 @@ void print_hex(FILE *in,uint32_t vleng) {
 int chunk_load(FILE *fd,uint8_t mver) {
 	uint8_t hdr[8];
 	uint8_t loadbuff[18];
-	uint8_t pairsbuff[(4+1)*255+1];
+	uint8_t pairsbuff[(3+1)*511+1];
 	const uint8_t *ptr;
 	int32_t r,recsize,dynsize;
 	uint64_t chunkid,nextchunkid;

@@ -1337,91 +1337,6 @@ void matoclserv_node_info(matoclserventry *eptr,const uint8_t *data,uint32_t len
 	fs_node_info(sessions_get_rootinode(eptr->sesdata),sessions_get_sesflags(eptr->sesdata),eights_mode,inode,maxentries,continueid,ptr);
 }
 
-void matoclserv_full_directory_data(matoclserventry *eptr,const uint8_t *data,uint32_t length) {
-	uint32_t inode;
-	uint32_t msgid;
-	uint8_t *ptr,*neptr;
-	uint8_t status;
-	uint32_t dleng;
-	uint32_t maxentries;
-	uint64_t nedgeid;
-	uint8_t flags;
-	void *userptr;
-
-	if (eptr->asize!=ATTR_RECORD_SIZE) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"CLTOMA_FULL_DIRECTORY_DATA - requested attr size not implemented");
-		eptr->mode = KILL;
-		return;
-	}
-	if (length!=20 && length!=21) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"CLTOMA_FULL_DIRECTORY_DATA - wrong size (%"PRIu32"/20|21)",length);
-		eptr->mode = KILL;
-		return;
-	}
-	msgid = get32bit(&data);
-	inode = get32bit(&data);
-	maxentries = get32bit(&data);
-	nedgeid = get64bit(&data);
-	if (length>=21) {
-		flags = get8bit(&data);
-	} else {
-		flags = FULL_DIRECTORY_ADD_CHUNKID|FULL_DIRECTORY_ADD_SYMLINK;
-	}
-	if (sessions_get_disables(eptr->sesdata)&DISABLE_READDIR) {
-		status = MFS_ERROR_EPERM;
-	} else {
-		status = fs_readdirfull(sessions_get_rootinode(eptr->sesdata),sessions_get_sesflags(eptr->sesdata),inode,flags,maxentries,&nedgeid,&userptr,NULL,&dleng);
-	}
-	if (status!=MFS_STATUS_OK) {
-		ptr = matoclserv_create_packet(eptr,MATOCL_FULL_DIRECTORY_DATA,5);
-	} else {
-		ptr = matoclserv_create_packet(eptr,MATOCL_FULL_DIRECTORY_DATA,12+dleng);
-	}
-	put32bit(&ptr,msgid);
-	if (status!=MFS_STATUS_OK) {
-		put8bit(&ptr,status);
-	} else {
-		neptr = ptr;
-		put64bit(&ptr,0);
-		fs_readdirfull(sessions_get_rootinode(eptr->sesdata),sessions_get_sesflags(eptr->sesdata),inode,flags,maxentries,&nedgeid,&userptr,ptr,&dleng);
-		put64bit(&neptr,nedgeid);
-	}
-//	sessions_inc_stats(eptr->sesdata,SES_OP_READDIR);
-}
-
-void matoclserv_set_all_node_attributes(matoclserventry *eptr,const uint8_t *data,uint32_t length) {
-	uint32_t inode;
-	uint32_t msgid;
-	uint8_t *ptr;
-	uint8_t status;
-	uint8_t flags;
-	uint32_t disables;
-	uint32_t uid;
-
-	if (length<13) {
-		mfs_log(MFSLOG_SYSLOG,MFSLOG_WARNING,"CLTOMA_SET_ALL_NODE_ATTRIBUTES - wrong size (%"PRIu32"/<13)",length);
-		eptr->mode = KILL;
-		return;
-	}
-	msgid = get32bit(&data);
-	inode = get32bit(&data);
-	uid = get32bit(&data);
-	flags = get8bit(&data);
-	sessions_ugid_remap(eptr->sesdata,&uid,NULL);
-	disables = sessions_get_disables(eptr->sesdata);
-	if ((flags & SET_ALL_EATTR) && (disables & DISABLE_SETEATTR)) {
-		status = MFS_ERROR_EPERM;
-	} else if ((flags & SET_ALL_XATTR) && (disables & DISABLE_SETXATTR)) {
-		status = MFS_ERROR_EPERM;
-	} else if ((flags & SET_ALL_FACL) && (disables & DISABLE_SETFACL)) {
-		status = MFS_ERROR_EPERM;
-	} else {
-		status = fs_set_additional_attributes(sessions_get_rootinode(eptr->sesdata),sessions_get_sesflags(eptr->sesdata),inode,flags,uid,data,length-13);
-	}
-	ptr = matoclserv_create_packet(eptr,MATOCL_SET_ALL_NODE_ATTRIBUTES,5);
-	put32bit(&ptr,msgid);
-	put8bit(&ptr,status);
-}
 
 void matoclserv_info(matoclserventry *eptr,const uint8_t *data,uint32_t length) {
 	uint64_t totalspace,availspace,freespace,trspace,respace;
@@ -6995,12 +6910,6 @@ void matoclserv_gotpacket(matoclserventry *eptr,uint32_t type,const uint8_t *dat
 				break;
 			case CLTOMA_NODE_INFO:
 				matoclserv_node_info(eptr,data,length);
-				break;
-			case CLTOMA_FULL_DIRECTORY_DATA:
-				matoclserv_full_directory_data(eptr,data,length);
-				break;
-			case CLTOMA_SET_ALL_NODE_ATTRIBUTES:
-				matoclserv_set_all_node_attributes(eptr,data,length);
 				break;
 			case CLTOMA_INSTANCE_NAME:
 				matoclserv_instance_name(eptr,data,length);

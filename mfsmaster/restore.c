@@ -348,19 +348,12 @@ int do_access(const char *filename,uint64_t lv,uint32_t ts,const char *ptr) {
 }
 
 int do_addattr(const char *filename,uint64_t lv,uint32_t ts,const char *ptr) {
-	uint32_t inode,attrblobleng;
-	uint8_t flags;
-	static uint8_t *attrblob = NULL;
-	static uint32_t attrblobsize = 0;
-	EAT(ptr,filename,lv,'(');
-	GETU32(inode,ptr);
-	EAT(ptr,filename,lv,',');
-	GETU8(flags,ptr);
-	EAT(ptr,filename,lv,',');
-	GETDATA(attrblob,attrblobleng,attrblobsize,ptr,filename,lv,')');
-	EAT(ptr,filename,lv,')');
-	(void)ptr; // silence cppcheck warnings
-	return fs_mr_additionalattr(ts,inode,flags,attrblob,attrblobleng);
+	// this is pro-only feature - return error
+	(void)filename;
+	(void)lv;
+	(void)ts;
+	(void)ptr;
+	return MFS_ERROR_MISMATCH;
 }
 
 int do_append(const char *filename,uint64_t lv,uint32_t ts,const char *ptr) {

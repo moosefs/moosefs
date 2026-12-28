@@ -659,18 +659,6 @@
 #define MFS_XATTR_SIZE_MAX                 65536
 #define MFS_XATTR_LIST_MAX                 65536
 
-// CLTOMA_FULL_DIRECTORY_DATA.flags
-#define FULL_DIRECTORY_ADD_CHUNKID         1
-#define FULL_DIRECTORY_ADD_SYMLINK         2
-#define FULL_DIRECTORY_ADD_XATTR           4
-#define FULL_DIRECTORY_ADD_FACL            8
-#define FULL_DIRECTORY_ADD_EATTR           16
-
-// CLTOMA_SET_ALL_NODE_ATTRIBUTES.flags
-#define SET_ALL_WINATTR                    1
-#define SET_ALL_EATTR                      2
-#define SET_ALL_XATTR                      4
-#define SET_ALL_FACL                       8
 
 // CLTOMA_FUSE_READ_CHUNK,CLTOMA_FUSE_WRITE_CHUNK,CLTOMA_FUSE_WRITE_CHUNK_END - chunkopflags
 #define CHUNKOPFLAG_CANMODTIME             1
@@ -2436,22 +2424,6 @@
 #define MATOCL_INSTANCE_NAME (PROTO_BASE+551)
 // iname:NAME
 
-// 0x0228
-#define CLTOMA_FULL_DIRECTORY_DATA (PROTO_BASE+552)
-// msgid:32 inode:32 maxentries:32 continueid:64 [ flags:8 ]
-
-// 0x0229
-#define MATOCL_FULL_DIRECTORY_DATA (PROTO_BASE+553)
-// msgid:32 status:8
-// msgid:32 continueid:64 N * [ name:NAME inode:32 attr:ATTR [ chunkcnt:32 chunkcnt * [ chunkid:64 ] ] [ length:32 path:lengthB ] [ xattr_cnt:16 xattr_cnt * [ xattr_name_leng:8 xattr_name:xattr_name_lengB xattr_value_leng:16 xattr_value:xattr_value_lengB ] ] [ acl_cnt:8 acl_cnt * [acltype:8 userperm:16 groupperm:16 otherperm:16 mask:16 namedusers:16 namedgroups:16 namedusers * [ id:32 perm:16 ] namedgroups * [ id:32 perm:16 ] ] ] ]
-
-// 0x022A
-#define CLTOMA_SET_ALL_NODE_ATTRIBUTES (PROTO_BASE+554)
-// msgid:32 inode:32 flags:8 [ attr:ATTR ] [ eattr:8 ] [ xattrcnt:16 xattrcnt * [xattr_name_leng:8 xattr_name:xattr_name_lengB xattr_value_leng:16 xattr_value:xattr_value_lengB ] ] [ acl_cnt:8 acl_cnt * [acltype:8 userperm:16 groupperm:16 otherperm:16 mask:16 namedusers:16 namedgroups:16 namedusers * [ id:32 perm:16 ] namedgroups * [ id:32 perm:16 ] ] ]
-
-// 0x022B
-#define MATOCL_SET_ALL_NODE_ATTRIBUTES (PROTO_BASE+555)
-// msgid:32 status:8
 
 // CHUNKSERVER STATS
 

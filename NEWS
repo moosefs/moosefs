@@ -24,6 +24,7 @@ This file lists noteworthy changes in MooseFS.
   - (master) fixed corner cases in rename
   - (mount) added support for statx call in linux to check CWDs
   - (mfsio) fixed fdtab reallocation
+  - (master) functions needed for mfspatch now need admin flag in exports and are not available in CE version
 
 * MooseFS 4.59.2-1 (2026-05-14)
 

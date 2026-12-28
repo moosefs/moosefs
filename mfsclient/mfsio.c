@@ -312,10 +312,15 @@ static void mfs_get_credentials(mfs_int_cred *ctx,uint8_t mode) {
 	static mode_t last_umask = 0;
 	gid_t gids[MFS_NGROUPS_MAX];
 	gid_t gid;
+	int s;
 	uint32_t i,j;
 
 	ctx->uid = geteuid();
-	ctx->gidcnt = getgroups(MFS_NGROUPS_MAX,gids);
+	s = getgroups(MFS_NGROUPS_MAX,gids);
+	if (s<0) { // should never happen, but if it does it is better to use gid only
+		s = 0;
+	}
+	ctx->gidcnt = s;
 	gid = getegid();
 	ctx->gidtab[0] = gid;
 	for (i=0,j=1 ; i<ctx->gidcnt ; i++) {

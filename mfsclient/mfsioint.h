@@ -87,7 +87,7 @@ typedef struct _mfs_int_cred {
 	uint16_t umask;
 	uint32_t uid;
 	uint32_t gidcnt;
-	uint32_t gidtab[MFS_NGROUPS_MAX];
+	uint32_t gidtab[MFS_NGROUPS_MAX+1];
 } mfs_int_cred;
 
 typedef struct _mfs_int_statfsrec {

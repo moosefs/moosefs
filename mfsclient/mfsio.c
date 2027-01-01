@@ -1495,6 +1495,7 @@ void mfs_set_defaults(mfscfg *mcfg) {
 	mcfg->masterbind = NULL;
 	mcfg->masterpassword = NULL;
 	mcfg->mastermd5pass = NULL;
+	mcfg->donotrememberpassword = 0;
 	mcfg->mountpoint = strdup("[MFSIO]");
 	mcfg->preferedlabels = NULL;
 	mcfg->read_cache_mb = 128;
@@ -1521,6 +1522,7 @@ int mfs_init(mfscfg *mcfg,uint8_t stage) {
 	mcfgi.masterbind = mcfg->masterbind;
 	mcfgi.masterpassword = mcfg->masterpassword;
 	mcfgi.mastermd5pass = mcfg->mastermd5pass;
+	mcfgi.donotrememberpassword = mcfg->donotrememberpassword;
 	mcfgi.mountpoint = mcfg->mountpoint;
 	mcfgi.masterpath = mcfg->masterpath;
 	mcfgi.preferedlabels = mcfg->preferedlabels;
